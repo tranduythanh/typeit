@@ -16,6 +16,8 @@ Tên tài liệu nằm ở thanh trên, cạnh biểu tượng file. Bấm tên 
 chuyển nơi lưu. Tài liệu chưa lưu sẽ dùng tên Untitled. Bộ đếm Word/Words nằm
 bên phải trên cùng, không chiếm diện tích phía dưới trang viết. Thanh tiêu đề
 cùng màu với nền trang và giữ các nút đóng/thu nhỏ/toàn màn hình của macOS.
+Nút **☰ Menu** bên phải mở nhanh New, Open, Open Folder, Save, Save As và các
+chế độ View. Nút **Toggle Sidebar** cạnh đó bật/tắt danh sách file bên trái.
 
 ## Phím tắt
 
@@ -28,6 +30,8 @@ cùng màu với nền trang và giữ các nút đóng/thu nhỏ/toàn màn hì
 | ⌘Z / ⇧⌘Z | Hoàn tác / làm lại |
 | ⇧⌘F | Toàn màn hình |
 | ⇧⌘L | Chuyển Light/Dark |
+| ⇧⌘B | Bật/tắt sidebar |
+| ⇧⌘O | Chọn thư mục cho sidebar |
 
 Menu File và Edit chứa các thao tác tương ứng. Dán văn bản luôn bỏ định dạng.
 Mở tệp qua ⌘O; phiên bản này chưa đăng ký thành ứng dụng mặc định cho `.txt`.
@@ -43,6 +47,22 @@ thường của Typora Night trên macOS. Dark dùng nền `#363B40`, chữ `#B8
 Light dùng nền trắng, chữ `#333333`. Thanh tiêu đề, con trỏ, bộ đếm và trạng
 thái lưu đổi màu cùng trang. Đổi theme chỉ đổi cách hiển thị, không sửa nội
 dung tệp hoặc đánh dấu tài liệu đã chỉnh sửa. Chưa có bộ chọn font/cỡ chữ riêng.
+
+## Sidebar
+
+Sidebar có nền riêng theo Light/Dark; đóng lại để vùng viết dùng toàn bộ cửa
+sổ. Dùng **Choose Folder…** hoặc **File → Open Folder…** để chọn thư mục.
+Nhấp đúp thư mục để đi vào, nút mũi tên lên để trở về thư mục cha. Nhấp đúp
+file (hoặc chọn bằng phím mũi tên rồi Return) để mở trong editor. Khi đang
+có thay đổi chưa lưu, app hỏi Save / Cancel / Don’t Save trước khi chuyển;
+Cancel giữ nguyên tài liệu. Chọn thư mục chỉ thay đổi danh sách duyệt file.
+
+Danh sách hiển thị thư mục, tệp `.txt`, `.text`, `.md`, `.markdown` và tệp không
+có phần mở rộng; bỏ qua mục ẩn. File Markdown vẫn được đọc dưới dạng text
+thuần. App nhớ thư mục và trạng thái mở/đóng sidebar cho lần chạy sau.
+Mở file hoặc Save As sẽ chuyển sang thư mục chứa file đó. Danh sách đang
+hiện được kiểm tra khoảng mỗi 2 giây để cập nhật file mới/xóa/đổi tên. Bản
+này duyệt từng thư mục, chưa có cây thư mục mở nhiều nhánh, tìm kiếm hoặc Outline.
 
 ## Đếm từ và lưu bản đang viết
 

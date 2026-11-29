@@ -3,8 +3,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
-    NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
+    MainThreadMarker, NSCopying, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    NSRange, NSRect, NSSize, NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -12,6 +12,7 @@ use std::{
 };
 
 mod document;
+mod sidebar;
 mod storage;
 mod sync;
 use document::TextDocument;
@@ -44,6 +45,9 @@ struct Ui {
     saved_status: Retained<NSTextField>,
     document: Retained<TextDocument>,
     controller: Retained<NSWindowController>,
+    sidebar: sidebar::Ui,
+    menu_button: Retained<NSButton>,
+    sidebar_button: Retained<NSButton>,
 }
 
 #[derive(Default)]
@@ -58,6 +62,9 @@ struct State {
     dark_mode: Cell<bool>,
     recovered: RefCell<Option<storage::Session>>,
     recovery_blocked: Cell<bool>,
+    sidebar_visible: Cell<bool>,
+    sidebar_folder: RefCell<Option<PathBuf>>,
+    sidebar_entries: RefCell<Vec<sidebar::Entry>>,
 }
 
 define_class!(
@@ -68,6 +75,34 @@ define_class!(
     struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSMenuItemValidation for Delegate {
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let checked = match item.action() {
+                Some(action) if action == sel!(toggleDarkMode:) => Some(self.ivars().dark_mode.get()),
+                Some(action) if action == sel!(toggleSidebar:) => Some(self.ivars().sidebar_visible.get()),
+                _ => None,
+            };
+            if let Some(checked) = checked {
+                item.setState(if checked { NSControlStateValueOn } else { NSControlStateValueOff });
+            }
+            true
+        }
+    }
+
+    unsafe impl NSTableViewDataSource for Delegate {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn sidebar_rows(&self, _: &NSTableView) -> isize {
+            self.ivars().sidebar_entries.borrow().len() as isize
+        }
+
+        #[unsafe(method_id(tableView:objectValueForTableColumn:row:))]
+        fn sidebar_value(&self, _: &NSTableView, _: Option<&NSTableColumn>, row: isize) -> Option<Retained<AnyObject>> {
+            usize::try_from(row).ok().and_then(|row| self.ivars().sidebar_entries.borrow().get(row)
+                .map(|e| NSString::from_str(&e.title()).into_super().into_super()))
+        }
+    }
 
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
@@ -127,7 +162,10 @@ define_class!(
 
     impl Delegate {
         #[unsafe(method(checkFileTimer:))]
-        fn check_file_timer(&self, _: &NSTimer) { self.check_file(false); }
+        fn check_file_timer(&self, _: &NSTimer) {
+            self.check_file(false);
+            if self.ivars().sidebar_visible.get() { self.refresh_sidebar(); }
+        }
 
         #[unsafe(method(checkFileActivated:))]
         fn check_file_activated(&self, _: &NSTimer) {
@@ -161,16 +199,12 @@ define_class!(
 
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _: Option<&AnyObject>) {
-            if !self.confirm_replacement() { return; }
             let panel = NSOpenPanel::openPanel(self.mtm());
             panel.setCanChooseDirectories(false);
             panel.setAllowsMultipleSelection(false);
             if panel.runModal() != NSModalResponseOK { return; }
             let Some(path) = panel.URL().and_then(|u| u.path()).map(|s| PathBuf::from(s.to_string())) else { return; };
-            match std::fs::read_to_string(&path) {
-                Ok(text) => self.replace_text(&text, Some(path)),
-                Err(error) => self.show_error("Couldn’t open this text file", &error.to_string()),
-            }
+            self.open_path(path);
         }
 
         #[unsafe(method(saveDocument:))]
@@ -180,12 +214,64 @@ define_class!(
         fn save_document_as(&self, _: Option<&AnyObject>) { self.save(true); }
 
         #[unsafe(method(toggleDarkMode:))]
-        fn toggle_dark_mode(&self, item: &NSMenuItem) {
+        fn toggle_dark_mode(&self, _: Option<&AnyObject>) {
             let dark = !self.ivars().dark_mode.get();
             self.ivars().dark_mode.set(dark);
             NSUserDefaults::standardUserDefaults().setBool_forKey(dark, ns_string!("DarkMode"));
-            item.setState(if dark { NSControlStateValueOn } else { NSControlStateValueOff });
             self.apply_theme();
+        }
+
+        #[unsafe(method(toggleSidebar:))]
+        fn toggle_sidebar(&self, _: Option<&AnyObject>) {
+            self.set_sidebar_visible(!self.ivars().sidebar_visible.get());
+        }
+
+        #[unsafe(method(showQuickMenu:))]
+        fn show_quick_menu(&self, sender: &NSButton) {
+            let menu = NSMenu::new(self.mtm());
+            if let Some(main) = NSApplication::sharedApplication(self.mtm()).mainMenu() {
+                for index in [1, 3] {
+                    if index == 3 { menu.addItem(&NSMenuItem::separatorItem(self.mtm())); }
+                    if let Some(submenu) = main.itemAtIndex(index).and_then(|item| item.submenu()) {
+                        for item in submenu.itemArray() {
+                            let copy = item.copy();
+                            if copy.action() == Some(sel!(toggleFullScreen:)) {
+                                unsafe { copy.setTarget(Some(&*self.ui().window)); }
+                            }
+                            menu.addItem(&copy);
+                        }
+                    }
+                }
+            }
+            menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -4.0), Some(sender));
+        }
+
+        #[unsafe(method(chooseFolder:))]
+        fn choose_folder(&self, _: Option<&AnyObject>) {
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setCanChooseFiles(false);
+            panel.setCanChooseDirectories(true);
+            panel.setAllowsMultipleSelection(false);
+            if panel.runModal() != NSModalResponseOK { return; }
+            if let Some(path) = panel.URL().and_then(|u| u.path()) {
+                self.change_sidebar_folder(PathBuf::from(path.to_string()), true);
+                self.set_sidebar_visible(true);
+            }
+        }
+
+        #[unsafe(method(parentFolder:))]
+        fn parent_folder(&self, _: Option<&AnyObject>) {
+            let parent = self.ivars().sidebar_folder.borrow().as_ref().and_then(|p| p.parent()).map(|p| p.to_owned());
+            if let Some(parent) = parent { self.change_sidebar_folder(parent, true); }
+        }
+
+        #[unsafe(method(openSidebarItem:))]
+        fn open_sidebar_item(&self, table: &NSTableView) {
+            let item = usize::try_from(table.selectedRow()).ok().and_then(|row| self.ivars().sidebar_entries.borrow().get(row).cloned());
+            if let Some(item) = item {
+                if item.directory { self.change_sidebar_folder(item.path, true); }
+                else { self.open_path(item.path); self.highlight_sidebar_file(); }
+            }
         }
     }
 );
@@ -203,6 +289,13 @@ impl Delegate {
         self.ivars()
             .dark_mode
             .set(NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("DarkMode")));
+        let defaults = NSUserDefaults::standardUserDefaults();
+        self.ivars()
+            .sidebar_visible
+            .set(defaults.boolForKey(ns_string!("SidebarVisible")));
+        *self.ivars().sidebar_folder.borrow_mut() = defaults
+            .stringForKey(ns_string!("SidebarFolder"))
+            .map(|s| PathBuf::from(s.to_string()));
         self.build_menu(&app);
         // Retained by State; automatic release on close is disabled below.
         let window = unsafe {
@@ -224,16 +317,12 @@ impl Delegate {
         window.setTitleVisibility(NSWindowTitleVisibility::Visible);
         window.setToolbarStyle(NSWindowToolbarStyle::Expanded);
         window.setTitlebarAppearsTransparent(true);
-        window.setContentMinSize(NSSize::new(420.0, 320.0));
+        window.setContentMinSize(NSSize::new(600.0, 320.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         let content = window.contentView().expect("window content view");
 
         let scroll =
             NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, 1040.0, 760.0));
-        scroll.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
         scroll.setBorderType(NSBorderType::NoBorder);
         scroll.setDrawsBackground(true);
         scroll.setHasVerticalScroller(true);
@@ -275,6 +364,8 @@ impl Delegate {
         editor.setAccessibilityLabel(Some(ns_string!("typeit text editor")));
         scroll.setDocumentView(Some(&editor));
         content.addSubview(&scroll);
+        let sidebar = sidebar::Ui::new(mtm, self, ProtocolObject::from_ref(self));
+        content.addSubview(&sidebar.panel);
 
         let counter = NSTextField::labelWithString(ns_string!("0 Words"), mtm);
         counter.setFont(Some(&NSFont::systemFontOfSize(12.0)));
@@ -291,7 +382,20 @@ impl Delegate {
         saved_status.setToolTip(Some(ns_string!(
             "Last successful save or confirmation with Command-S, in local time."
         )));
-        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 264.0, 24.0));
+        let menu_button =
+            sidebar::icon_button(mtm, self, "Menu", "line.3.horizontal", sel!(showQuickMenu:));
+        menu_button.setFrame(rect(254.0, 0.0, 28.0, 24.0));
+        let sidebar_button = sidebar::icon_button(
+            mtm,
+            self,
+            "Toggle Sidebar",
+            "sidebar.left",
+            sel!(toggleSidebar:),
+        );
+        sidebar_button.setFrame(rect(286.0, 0.0, 28.0, 24.0));
+        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 330.0, 24.0));
+        status.addSubview(&menu_button);
+        status.addSubview(&sidebar_button);
         status.addSubview(&saved_status);
         status.addSubview(&counter);
         let accessory = NSTitlebarAccessoryViewController::new(mtm);
@@ -314,6 +418,9 @@ impl Delegate {
                 saved_status,
                 document,
                 controller,
+                sidebar,
+                menu_button,
+                sidebar_button,
             })
             .ok()
             .expect("UI initialized once");
@@ -335,6 +442,12 @@ impl Delegate {
             .set(timer)
             .expect("timer initialized once");
         self.restore_session();
+        if self.ivars().sidebar_folder.borrow().is_none() {
+            *self.ivars().sidebar_folder.borrow_mut() = self
+                .current_file()
+                .and_then(|p| p.parent().map(|p| p.to_owned()));
+        }
+        self.refresh_sidebar();
         self.refresh();
         let ui = self.ui();
         ui.window.center();
@@ -374,6 +487,9 @@ impl Delegate {
         ui.editor.setTextColor(Some(&ink));
         ui.editor.setInsertionPointColor(Some(&ink));
         ui.counter.setTextColor(Some(&color(muted)));
+        ui.menu_button.setContentTintColor(Some(&color(muted)));
+        ui.sidebar_button.setContentTintColor(Some(&color(muted)));
+        ui.sidebar.apply_theme(dark);
         self.refresh_saved_status();
     }
 
@@ -381,11 +497,141 @@ impl Delegate {
         let Some(ui) = self.ivars().ui.get() else {
             return;
         };
+        let bounds = ui
+            .window
+            .contentView()
+            .expect("window content view")
+            .bounds();
+        let visible = self.ivars().sidebar_visible.get();
+        let offset = if visible { sidebar::WIDTH } else { 0.0 };
+        ui.sidebar.panel.setHidden(!visible);
+        ui.sidebar.layout(bounds.size.height);
+        ui.scroll.setFrame(rect(
+            offset,
+            0.0,
+            (bounds.size.width - offset).max(0.0),
+            bounds.size.height,
+        ));
         let width = ui.scroll.contentSize().width;
         ui.editor
             .setTextContainerInset(NSSize::new(((width - 700.0) / 2.0).max(28.0), 48.0));
         ui.editor
             .setMinSize(NSSize::new(0.0, ui.scroll.contentSize().height));
+    }
+
+    fn current_file(&self) -> Option<PathBuf> {
+        self.ui()
+            .document
+            .fileURL()
+            .and_then(|u| u.path())
+            .map(|s| PathBuf::from(s.to_string()))
+    }
+
+    fn open_path(&self, path: PathBuf) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                if self.confirm_replacement() {
+                    self.replace_text(&text, Some(path));
+                    self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+                }
+            }
+            Err(error) => self.show_error("Couldn’t open this text file", &error.to_string()),
+        }
+    }
+
+    fn set_sidebar_visible(&self, visible: bool) {
+        self.ivars().sidebar_visible.set(visible);
+        NSUserDefaults::standardUserDefaults()
+            .setBool_forKey(visible, ns_string!("SidebarVisible"));
+        if visible {
+            self.refresh_sidebar();
+            self.highlight_sidebar_file();
+        }
+        self.layout();
+        self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+    }
+
+    fn change_sidebar_folder(&self, path: PathBuf, report_error: bool) {
+        match sidebar::read_folder(&path) {
+            Ok(entries) => {
+                // A string is a supported UserDefaults property-list value.
+                unsafe {
+                    NSUserDefaults::standardUserDefaults().setObject_forKey(
+                        Some(&NSString::from_str(&path.to_string_lossy())),
+                        ns_string!("SidebarFolder"),
+                    );
+                }
+                *self.ivars().sidebar_folder.borrow_mut() = Some(path);
+                *self.ivars().sidebar_entries.borrow_mut() = entries;
+                self.ui().sidebar.table.reloadData();
+                self.refresh_sidebar();
+                self.highlight_sidebar_file();
+            }
+            Err(error) if report_error => {
+                self.show_error("Couldn’t open the folder", &error.to_string())
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn refresh_sidebar(&self) {
+        let folder = self.ivars().sidebar_folder.borrow().clone();
+        let ui = &self.ui().sidebar;
+        let (entries, hint) = match folder.as_ref().map(|p| sidebar::read_folder(p)) {
+            Some(Ok(entries)) => (entries, "No text files in this folder."),
+            Some(Err(_)) => (Vec::new(), "Folder unavailable."),
+            None => (Vec::new(), "Choose a folder to get started."),
+        };
+        let changed = *self.ivars().sidebar_entries.borrow() != entries;
+        if changed {
+            *self.ivars().sidebar_entries.borrow_mut() = entries;
+            ui.table.reloadData();
+        }
+        ui.folder.setStringValue(&NSString::from_str(
+            &folder
+                .as_ref()
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or(p.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .unwrap_or_else(|| "No folder open".into()),
+        ));
+        ui.folder.setToolTip(
+            folder
+                .as_ref()
+                .map(|p| NSString::from_str(&p.to_string_lossy()))
+                .as_deref(),
+        );
+        ui.up
+            .setEnabled(folder.as_ref().is_some_and(|p| p.parent().is_some()));
+        ui.hint.setStringValue(&NSString::from_str(hint));
+        ui.hint
+            .setHidden(!self.ivars().sidebar_entries.borrow().is_empty());
+        if changed {
+            self.highlight_sidebar_file();
+        }
+    }
+
+    fn highlight_sidebar_file(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let path = self.current_file();
+        let selected = self
+            .ivars()
+            .sidebar_entries
+            .borrow()
+            .iter()
+            .position(|e| path.as_ref() == Some(&e.path));
+        let row = selected.map_or(-1, |i| i as isize);
+        if ui.sidebar.table.selectedRow() != row {
+            let indexes = selected.map_or_else(NSIndexSet::new, NSIndexSet::indexSetWithIndex);
+            ui.sidebar
+                .table
+                .selectRowIndexes_byExtendingSelection(&indexes, false);
+        }
     }
 
     fn text(&self) -> String {
@@ -606,6 +852,7 @@ impl Delegate {
         self.ui()
             .controller
             .synchronizeWindowTitleWithDocumentName();
+        self.highlight_sidebar_file();
     }
 
     fn refresh_saved_status(&self) {
@@ -679,6 +926,9 @@ impl Delegate {
         self.recover();
         if path.is_some() {
             self.load_disk();
+            if let Some(parent) = path.and_then(|p| p.parent().map(|p| p.to_owned())) {
+                self.change_sidebar_folder(parent, false);
+            }
         }
     }
 
@@ -825,6 +1075,11 @@ impl Delegate {
                     .updateChangeCount(NSDocumentChangeType::ChangeCleared);
                 self.refresh();
                 self.recover();
+                if current.as_ref() != Some(&path)
+                    && let Some(parent) = path.parent()
+                {
+                    self.change_sidebar_folder(parent.to_owned(), false);
+                }
                 true
             }
             Err(error) => {
@@ -880,6 +1135,7 @@ impl Delegate {
                 vec![
                     ("New", sel!(newDocument:), "n", false, true),
                     ("Open…", sel!(openDocument:), "o", false, true),
+                    ("Open Folder…", sel!(chooseFolder:), "o", true, true),
                     ("Save", sel!(saveDocument:), "s", false, true),
                     ("Save As…", sel!(saveDocumentAs:), "s", true, true),
                 ],
@@ -898,6 +1154,7 @@ impl Delegate {
             (
                 "View",
                 vec![
+                    ("Toggle Sidebar", sel!(toggleSidebar:), "b", true, true),
                     ("Dark Mode", sel!(toggleDarkMode:), "l", true, true),
                     (
                         "Enter Full Screen",
