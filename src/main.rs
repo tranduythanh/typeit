@@ -1,0 +1,816 @@
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::{
+    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSTimer, NSURL, ns_string,
+};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    path::PathBuf,
+};
+
+mod document;
+mod storage;
+mod sync;
+use document::TextDocument;
+use sync::Change;
+
+// A word is a whitespace-separated token containing at least one letter or number.
+// This matches the usual space-based count for English and Vietnamese writing.
+fn word_count(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .count()
+}
+
+struct Ui {
+    window: Retained<NSWindow>,
+    editor: Retained<NSTextView>,
+    scroll: Retained<NSScrollView>,
+    counter: Retained<NSTextField>,
+    document: Retained<TextDocument>,
+    controller: Retained<NSWindowController>,
+}
+
+#[derive(Default)]
+struct State {
+    ui: OnceCell<Ui>,
+    recovery_failed: Cell<bool>,
+    checking_file: Cell<bool>,
+    activation_pending: Cell<bool>,
+    deferred_disk: RefCell<Option<String>>,
+    read_error: RefCell<Option<String>>,
+    timer: OnceCell<Retained<NSTimer>>,
+}
+
+define_class!(
+    // AppKit objects and all their callbacks stay on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = State]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn launched(&self, _: &NSNotification) {
+            self.build_ui();
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn became_active(&self, _: &NSNotification) { self.schedule_activation_check(); }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _: &NSNotification) {
+            if let Some(timer) = self.ivars().timer.get() { timer.invalidate(); }
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            if self.confirm_replacement() {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_became_key(&self, _: &NSNotification) { self.schedule_activation_check(); }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, _: &NSNotification) {
+            self.layout();
+        }
+
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _: &NSWindow) -> bool {
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+            false
+        }
+    }
+
+    unsafe impl NSTextViewDelegate for Delegate {}
+    unsafe impl NSTextDelegate for Delegate {
+        #[unsafe(method(textDidChange:))]
+        fn text_changed(&self, _: &NSNotification) {
+            self.refresh();
+            self.ui().document.updateChangeCount(NSDocumentChangeType::ChangeDone);
+            self.recover();
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(checkFileTimer:))]
+        fn check_file_timer(&self, _: &NSTimer) { self.check_file(false); }
+
+        #[unsafe(method(checkFileActivated:))]
+        fn check_file_activated(&self, _: &NSTimer) {
+            self.ivars().activation_pending.set(false);
+            if NSApplication::sharedApplication(self.mtm()).isActive() && self.ui().window.isKeyWindow() {
+                self.check_file(true);
+            }
+        }
+
+        #[unsafe(method(requestQuit:))]
+        fn request_quit(&self, _: Option<&AnyObject>) {
+            if self.check_file(true) { NSApplication::sharedApplication(self.mtm()).terminate(None); }
+        }
+
+        #[unsafe(method(renameDocument:))]
+        fn rename_document(&self, sender: Option<&AnyObject>) {
+            unsafe { self.ui().document.renameDocument(sender); }
+        }
+
+        #[unsafe(method(moveDocument:))]
+        fn move_document(&self, sender: Option<&AnyObject>) {
+            unsafe { self.ui().document.moveDocument(sender); }
+        }
+
+        #[unsafe(method(newDocument:))]
+        fn new_document(&self, _: Option<&AnyObject>) {
+            if self.confirm_replacement() {
+                self.replace_text("", None);
+            }
+        }
+
+        #[unsafe(method(openDocument:))]
+        fn open_document(&self, _: Option<&AnyObject>) {
+            if !self.confirm_replacement() { return; }
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            if panel.runModal() != NSModalResponseOK { return; }
+            let Some(path) = panel.URL().and_then(|u| u.path()).map(|s| PathBuf::from(s.to_string())) else { return; };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => self.replace_text(&text, Some(path)),
+                Err(error) => self.show_error("Couldn’t open this text file", &error.to_string()),
+            }
+        }
+
+        #[unsafe(method(saveDocument:))]
+        fn save_document(&self, _: Option<&AnyObject>) { self.save(false); }
+
+        #[unsafe(method(saveDocumentAs:))]
+        fn save_document_as(&self, _: Option<&AnyObject>) { self.save(true); }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(State::default());
+        // NSObject's initializer has no additional preconditions.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn build_ui(&self) {
+        let mtm = self.mtm();
+        let app = NSApplication::sharedApplication(mtm);
+        self.build_menu(&app);
+        let paper = NSColor::colorWithSRGBRed_green_blue_alpha(0.985, 0.985, 0.985, 1.0);
+        // Retained by State; automatic release on close is disabled below.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect(0.0, 0.0, 1040.0, 760.0),
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable
+                    | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        window.setTitle(ns_string!("typeit"));
+        window.setAppearance(
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref(),
+        );
+        window.setTitleVisibility(NSWindowTitleVisibility::Visible);
+        window.setToolbarStyle(NSWindowToolbarStyle::Expanded);
+        window.setTitlebarAppearsTransparent(true);
+        window.setBackgroundColor(Some(&paper));
+        window.setContentMinSize(NSSize::new(420.0, 320.0));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        let content = window.contentView().expect("window content view");
+
+        let scroll =
+            NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, 1040.0, 760.0));
+        scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        scroll.setBorderType(NSBorderType::NoBorder);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&paper);
+        scroll.setHasVerticalScroller(true);
+        scroll.setHasHorizontalScroller(false);
+        scroll.setAutohidesScrollers(true);
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+
+        let editor =
+            NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, 1040.0, 760.0));
+        editor.setRichText(false);
+        editor.setImportsGraphics(false);
+        editor.setAllowsUndo(true);
+        editor.setVerticallyResizable(true);
+        editor.setHorizontallyResizable(false);
+        editor.setMinSize(NSSize::new(0.0, 760.0));
+        editor.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
+        editor.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        // The text view owns its container for the lifetime of this borrow.
+        if let Some(container) = unsafe { editor.textContainer() } {
+            container.setWidthTracksTextView(true);
+            container.setHeightTracksTextView(false);
+        }
+        let font = NSFont::fontWithName_size(ns_string!("Helvetica Neue"), 21.0)
+            .unwrap_or_else(|| NSFont::systemFontOfSize(21.0));
+        editor.setFont(Some(&font));
+        editor.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.17, 0.17, 0.17, 1.0,
+        )));
+        editor.setBackgroundColor(&paper);
+        editor.setInsertionPointColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.23, 0.23, 0.23, 1.0,
+        )));
+        let paragraph = NSMutableParagraphStyle::new();
+        paragraph.setLineSpacing(9.0);
+        paragraph.setParagraphSpacing(12.0);
+        editor.setDefaultParagraphStyle(Some(&paragraph));
+        editor.setContinuousSpellCheckingEnabled(false);
+        editor.setAutomaticSpellingCorrectionEnabled(false);
+        editor.setAutomaticQuoteSubstitutionEnabled(false);
+        editor.setAutomaticDashSubstitutionEnabled(false);
+        editor.setAutomaticTextReplacementEnabled(false);
+        editor.setAutomaticLinkDetectionEnabled(false);
+        editor.setDelegate(Some(ProtocolObject::from_ref(self)));
+        editor.setAccessibilityLabel(Some(ns_string!("typeit text editor")));
+        scroll.setDocumentView(Some(&editor));
+        content.addSubview(&scroll);
+
+        let counter = NSTextField::labelWithString(ns_string!("0 Words"), mtm);
+        counter.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        counter.setFrame(rect(0.0, 3.0, 112.0, 18.0));
+        counter.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.58, 0.58, 0.58, 1.0,
+        )));
+        counter.setAlignment(NSTextAlignment::Right);
+        counter.setToolTip(Some(ns_string!(
+            "Words separated by spaces; punctuation alone is ignored."
+        )));
+        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 132.0, 24.0));
+        status.addSubview(&counter);
+        let accessory = NSTitlebarAccessoryViewController::new(mtm);
+        accessory.setView(&status);
+        accessory.setLayoutAttribute(NSLayoutAttribute::Right);
+        window.addTitlebarAccessoryViewController(&accessory);
+
+        let document = TextDocument::new(mtm);
+        let controller =
+            NSWindowController::initWithWindow(NSWindowController::alloc(mtm), Some(&window));
+        document.addWindowController(&controller);
+        NSDocumentController::sharedDocumentController(mtm).addDocument(&document);
+        self.ivars()
+            .ui
+            .set(Ui {
+                window,
+                editor,
+                scroll,
+                counter,
+                document,
+                controller,
+            })
+            .ok()
+            .expect("UI initialized once");
+        self.layout();
+        // A timer also catches editors that replace a file by renaming a temporary file.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                2.0,
+                self,
+                sel!(checkFileTimer:),
+                None,
+                true,
+            )
+        };
+        timer.setTolerance(0.25);
+        self.ivars()
+            .timer
+            .set(timer)
+            .expect("timer initialized once");
+        if let Some(path) = storage::draft_path() {
+            match std::fs::read_to_string(path) {
+                Ok(text) if !text.is_empty() => {
+                    self.ui().editor.setString(&NSString::from_str(&text));
+                    self.refresh();
+                    self.ui()
+                        .document
+                        .updateChangeCount(NSDocumentChangeType::ChangeDone);
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    self.show_error("Couldn’t restore the draft", &error.to_string());
+                }
+                _ => {}
+            }
+        }
+        self.refresh();
+        let ui = self.ui();
+        ui.window.center();
+        ui.window.makeKeyAndOrderFront(None);
+        ui.window.makeFirstResponder(Some(&ui.editor));
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+
+    fn ui(&self) -> &Ui {
+        self.ivars().ui.get().expect("UI ready")
+    }
+
+    fn layout(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let width = ui.scroll.contentSize().width;
+        ui.editor
+            .setTextContainerInset(NSSize::new(((width - 700.0) / 2.0).max(28.0), 48.0));
+        ui.editor
+            .setMinSize(NSSize::new(0.0, ui.scroll.contentSize().height));
+    }
+
+    fn text(&self) -> String {
+        self.ui().editor.string().to_string()
+    }
+
+    fn check_file(&self, force: bool) -> bool {
+        if self.ivars().ui.get().is_none() || self.ivars().checking_file.get() {
+            return true;
+        }
+        self.ivars().checking_file.set(true);
+        let result = self.check_file_inner(force);
+        self.ivars().checking_file.set(false);
+        result
+    }
+
+    fn schedule_activation_check(&self) {
+        if self.ivars().ui.get().is_none()
+            || self.ivars().checking_file.get()
+            || self.ivars().activation_pending.replace(true)
+        {
+            return;
+        }
+        // Finish macOS's key-window transition before presenting any conflict dialog.
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                0.01,
+                self,
+                sel!(checkFileActivated:),
+                None,
+                false,
+            );
+        }
+    }
+
+    fn check_file_inner(&self, force: bool) -> bool {
+        let ui = self.ui();
+        let Some(path) = ui
+            .document
+            .fileURL()
+            .and_then(|u| u.path())
+            .map(|s| PathBuf::from(s.to_string()))
+        else {
+            return true;
+        };
+        let app = NSApplication::sharedApplication(self.mtm());
+        if app.modalWindow().is_some() || ui.window.attachedSheet().is_some() {
+            return false;
+        }
+        let disk = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                let message = format!(
+                    "{}\n\nYour draft is kept in typeit. Use Save As to save a separate copy.\n\n{error}",
+                    path.display()
+                );
+                if app.isActive()
+                    && (force || self.ivars().read_error.borrow().as_ref() != Some(&message))
+                {
+                    *self.ivars().read_error.borrow_mut() = Some(message.clone());
+                    self.show_error("Couldn’t read the file on disk", &message);
+                }
+                return false;
+            }
+        };
+        *self.ivars().read_error.borrow_mut() = None;
+        match ui.document.change(&disk) {
+            Change::Unchanged => {
+                if ui.document.baseline_matches(&disk) {
+                    true
+                } else {
+                    self.acknowledge_disk(&disk)
+                }
+            }
+            Change::MatchesDraft => {
+                if !ui.document.baseline_matches(&disk) {
+                    return self.load_disk();
+                }
+                ui.document.set_baseline(Some(disk));
+                ui.document
+                    .updateChangeCount(NSDocumentChangeType::ChangeCleared);
+                *self.ivars().deferred_disk.borrow_mut() = None;
+                true
+            }
+            Change::Reload => self.load_disk(),
+            Change::Conflict => {
+                if !force
+                    && (!app.isActive()
+                        || !ui.window.isKeyWindow()
+                        || self.ivars().deferred_disk.borrow().as_ref() == Some(&disk))
+                {
+                    return false;
+                }
+                let draft = self.text();
+                let alert = NSAlert::new(self.mtm());
+                alert.setMessageText(ns_string!("This file changed in another app"));
+                alert.setInformativeText(&NSString::from_str(&format!(
+                    "{}\n\nBoth versions have edits. Choose which one to keep, or decide later. Before applying your choice, typeit saves a copy of both versions in its recovery folder.", path.display()
+                )));
+                alert.addButtonWithTitle(ns_string!("Decide Later"));
+                alert.addButtonWithTitle(ns_string!("Keep typeit Draft"));
+                alert.addButtonWithTitle(ns_string!("Use Disk Version"));
+                alert.setAccessoryView(Some(&self.conflict_preview(&draft, &disk)));
+                let choice = alert.runModal();
+                if choice != 1001 && choice != 1002 {
+                    *self.ivars().deferred_disk.borrow_mut() = Some(disk);
+                    return false;
+                }
+                // The other app can keep writing while the choice dialog is open.
+                if std::fs::read_to_string(&path).ok().as_deref() != Some(&disk) {
+                    return false;
+                }
+                if let Err(error) = storage::preserve_conflict(&path, &draft, &disk) {
+                    self.show_error("Couldn’t back up both versions", &error.to_string());
+                    return false;
+                }
+                if std::fs::read_to_string(&path).ok().as_deref() != Some(&disk) {
+                    return false;
+                }
+                *self.ivars().deferred_disk.borrow_mut() = None;
+                if choice == 1002 {
+                    self.load_disk()
+                } else {
+                    self.acknowledge_disk(&disk)
+                }
+            }
+        }
+    }
+
+    fn acknowledge_disk(&self, disk: &str) -> bool {
+        let draft = self.text();
+        match self.ui().document.reload() {
+            Ok(latest) => {
+                self.ui().document.set_text(draft);
+                self.ui().document.set_baseline(Some(disk.to_owned()));
+                self.ui()
+                    .document
+                    .updateChangeCount(NSDocumentChangeType::ChangeDone);
+                latest == disk
+            }
+            Err(error) => {
+                self.show_error(
+                    "Couldn’t read the current disk version",
+                    &error.localizedDescription().to_string(),
+                );
+                false
+            }
+        }
+    }
+
+    fn load_disk(&self) -> bool {
+        let ui = self.ui();
+        let disk = match ui.document.reload() {
+            Ok(disk) => disk,
+            Err(error) => {
+                self.show_error(
+                    "Couldn’t reload the file",
+                    &error.localizedDescription().to_string(),
+                );
+                return false;
+            }
+        };
+        let selection = ui.editor.selectedRange();
+        let origin = ui.scroll.contentView().bounds().origin;
+        ui.editor.setString(&NSString::from_str(&disk));
+        if let Some(undo) = ui.editor.undoManager() {
+            undo.removeAllActions();
+        }
+        ui.document.set_baseline(Some(disk.to_owned()));
+        ui.document
+            .updateChangeCount(NSDocumentChangeType::ChangeCleared);
+        let length = disk.encode_utf16().count();
+        let start = selection.location.min(length);
+        ui.editor.setSelectedRange(objc2_foundation::NSRange::new(
+            start,
+            selection.length.min(length - start),
+        ));
+        ui.scroll.contentView().scrollToPoint(origin);
+        ui.scroll.reflectScrolledClipView(&ui.scroll.contentView());
+        *self.ivars().deferred_disk.borrow_mut() = None;
+        self.refresh();
+        self.recover();
+        true
+    }
+
+    fn conflict_preview(&self, draft: &str, disk: &str) -> Retained<NSView> {
+        let mtm = self.mtm();
+        let preview = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 640.0, 220.0));
+        for (x, title, text) in [(0.0, "typeit draft", draft), (328.0, "File on disk", disk)] {
+            let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+            label.setFrame(rect(x, 198.0, 312.0, 20.0));
+            preview.addSubview(&label);
+            let scroll =
+                NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(x, 0.0, 312.0, 190.0));
+            scroll.setHasVerticalScroller(true);
+            scroll.setBorderType(NSBorderType::BezelBorder);
+            let text_view =
+                NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, 290.0, 190.0));
+            text_view.setRichText(false);
+            text_view.setEditable(false);
+            text_view.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+            text_view.setTextContainerInset(NSSize::new(8.0, 8.0));
+            text_view.setVerticallyResizable(true);
+            text_view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            text_view.setString(&NSString::from_str(text));
+            scroll.setDocumentView(Some(&text_view));
+            preview.addSubview(&scroll);
+        }
+        preview
+    }
+
+    fn refresh(&self) {
+        let count = word_count(&self.text());
+        self.ui()
+            .counter
+            .setStringValue(&NSString::from_str(&format!(
+                "{count} {}",
+                if count == 1 { "Word" } else { "Words" }
+            )));
+        self.ui().document.set_text(self.text());
+        self.ui()
+            .controller
+            .synchronizeWindowTitleWithDocumentName();
+    }
+
+    fn replace_text(&self, text: &str, path: Option<PathBuf>) {
+        self.ui().editor.setString(&NSString::from_str(text));
+        if let Some(undo) = self.ui().editor.undoManager() {
+            undo.removeAllActions();
+        }
+        let url = path
+            .as_ref()
+            .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
+        self.ui().document.setFileURL(url.as_deref());
+        self.ui()
+            .document
+            .set_baseline(path.as_ref().map(|_| text.to_owned()));
+        *self.ivars().deferred_disk.borrow_mut() = None;
+        *self.ivars().read_error.borrow_mut() = None;
+        // Keep a reused blank document's name stable; objc2 omits this AppKit setter.
+        if url.is_none() {
+            unsafe {
+                let _: () = msg_send![&*self.ui().document, setDisplayName: ns_string!("Untitled")];
+            }
+        }
+        self.ui()
+            .document
+            .updateChangeCount(NSDocumentChangeType::ChangeCleared);
+        self.ui()
+            .editor
+            .scrollRangeToVisible(objc2_foundation::NSRange::new(0, 0));
+        self.refresh();
+        self.recover();
+        if path.is_some() {
+            self.load_disk();
+        }
+    }
+
+    fn recover(&self) {
+        let result = storage::draft_path()
+            .ok_or_else(|| std::io::Error::other("Home directory unavailable"))
+            .and_then(|path| {
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                storage::atomic_write(&path, self.text().as_bytes())
+            });
+        if let Err(error) = result {
+            if !self.ivars().recovery_failed.replace(true) {
+                self.show_error(
+                    "Draft recovery is unavailable. Please save your file.",
+                    &error.to_string(),
+                );
+            }
+        } else {
+            self.ivars().recovery_failed.set(false);
+        }
+    }
+
+    fn save(&self, save_as: bool) -> bool {
+        if !save_as && !self.check_file(true) {
+            return false;
+        }
+        let current = self
+            .ui()
+            .document
+            .fileURL()
+            .and_then(|url| url.path())
+            .map(|s| PathBuf::from(s.to_string()));
+        if !save_as && current.is_some() && !self.ui().document.isDocumentEdited() {
+            return true;
+        }
+        let path = if let Some(path) = current.as_ref().filter(|_| !save_as) {
+            path.clone()
+        } else {
+            let panel = NSSavePanel::savePanel(self.mtm());
+            panel.setCanCreateDirectories(true);
+            panel.setNameFieldStringValue(&NSString::from_str(
+                &current
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled.txt".into()),
+            ));
+            if panel.runModal() != NSModalResponseOK {
+                return false;
+            }
+            let Some(path) = panel
+                .URL()
+                .and_then(|u| u.path())
+                .map(|s| PathBuf::from(s.to_string()))
+            else {
+                return false;
+            };
+            path
+        };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        // The synchronous AppKit entry point keeps Save/Cancel confirmation transactional.
+        #[allow(deprecated)]
+        let result = self.ui().document.saveToURL_ofType_forSaveOperation_error(
+            &url,
+            ns_string!("public.plain-text"),
+            if save_as || current.is_none() {
+                NSSaveOperationType::SaveAsOperation
+            } else {
+                NSSaveOperationType::SaveOperation
+            },
+        );
+        match result {
+            Ok(()) => {
+                self.ui().document.setFileURL(Some(&url));
+                self.ui()
+                    .document
+                    .updateChangeCount(NSDocumentChangeType::ChangeCleared);
+                self.refresh();
+                true
+            }
+            Err(error) => {
+                self.show_error("Couldn’t save the file", &error.to_string());
+                false
+            }
+        }
+    }
+
+    fn confirm_replacement(&self) -> bool {
+        if !self.check_file(true) {
+            return false;
+        }
+        if !self.ui().document.isDocumentEdited() {
+            return true;
+        }
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(ns_string!("Save your changes?"));
+        alert.setInformativeText(ns_string!("Save this text to a file before continuing."));
+        alert.addButtonWithTitle(ns_string!("Save"));
+        alert.addButtonWithTitle(ns_string!("Cancel"));
+        alert.addButtonWithTitle(ns_string!("Don’t Save"));
+        match alert.runModal() {
+            1000 => self.save(false),
+            1002 => true,
+            _ => false,
+        }
+    }
+
+    fn show_error(&self, title: &str, message: &str) {
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.runModal();
+    }
+
+    fn build_menu(&self, app: &NSApplication) {
+        let main = NSMenu::new(self.mtm());
+        for (title, entries) in [
+            (
+                "typeit",
+                vec![("Quit typeit", sel!(requestQuit:), "q", false, true)],
+            ),
+            (
+                "File",
+                vec![
+                    ("New", sel!(newDocument:), "n", false, true),
+                    ("Open…", sel!(openDocument:), "o", false, true),
+                    ("Save", sel!(saveDocument:), "s", false, true),
+                    ("Save As…", sel!(saveDocumentAs:), "s", true, true),
+                ],
+            ),
+            (
+                "Edit",
+                vec![
+                    ("Undo", sel!(undo:), "z", false, false),
+                    ("Redo", sel!(redo:), "z", true, false),
+                    ("Cut", sel!(cut:), "x", false, false),
+                    ("Copy", sel!(copy:), "c", false, false),
+                    ("Paste", sel!(pasteAsPlainText:), "v", false, false),
+                    ("Select All", sel!(selectAll:), "a", false, false),
+                ],
+            ),
+            (
+                "View",
+                vec![(
+                    "Enter Full Screen",
+                    sel!(toggleFullScreen:),
+                    "f",
+                    true,
+                    false,
+                )],
+            ),
+        ] {
+            let root = NSMenuItem::new(self.mtm());
+            root.setTitle(&NSString::from_str(title));
+            let submenu =
+                NSMenu::initWithTitle(NSMenu::alloc(self.mtm()), &NSString::from_str(title));
+            for (label, action, key, shift, target_self) in entries {
+                // Selectors are either implemented above or provided by AppKit's responder chain.
+                let item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(self.mtm()),
+                        &NSString::from_str(label),
+                        Some(action),
+                        &NSString::from_str(key),
+                    )
+                };
+                if target_self {
+                    unsafe {
+                        item.setTarget(Some(self));
+                    }
+                }
+                if shift {
+                    item.setKeyEquivalentModifierMask(
+                        NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+                    );
+                }
+                submenu.addItem(&item);
+            }
+            root.setSubmenu(Some(&submenu));
+            main.addItem(&root);
+        }
+        app.setMainMenu(Some(&main));
+    }
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+fn main() {
+    let mtm = MainThreadMarker::new().expect("Run on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    let delegate = Delegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_count;
+    #[test]
+    fn counts_plain_text_without_interpreting_markup() {
+        for (text, expected) in [
+            ("", 0),
+            (" \t\n", 0),
+            ("Xin chào Việt Nam", 4),
+            ("Hello, world!", 2),
+            ("one\ttwo\nthree\u{a0}four", 4),
+            ("... — !!!", 0),
+            ("don't well-being 2026", 3),
+            ("# Heading **plain**", 2),
+            ("Tiếng Việt", 2),
+        ] {
+            assert_eq!(word_count(text), expected, "{text:?}");
+        }
+    }
+}

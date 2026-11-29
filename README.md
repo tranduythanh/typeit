@@ -1,0 +1,104 @@
+# typeit
+
+Ứng dụng viết văn bản thuần bằng Rust + AppKit, dành cho macOS. Nền trắng dịu,
+font Helvetica Neue 21 pt, cột chữ rộng tối đa khoảng 700 pt và bộ đếm từ ở góc
+trên bên phải, cùng thanh tiêu đề tài liệu. Không phân tích hay hiển thị Markdown.
+
+## Chạy
+
+Mở `output/typeit.app`. Có thể kéo app vào Applications để dùng thường xuyên.
+Bản dựng hiện tại dành cho Apple Silicon, được ký ad hoc để chạy trên máy cục bộ.
+
+## Thanh tiêu đề
+
+Tên tài liệu nằm ở thanh trên, cạnh biểu tượng file. Bấm tên hoặc mũi tên
+để mở bảng native macOS với Name, Tags và Where: đổi tên, gắn Finder tags hoặc
+chuyển nơi lưu. Tài liệu chưa lưu sẽ dùng tên Untitled. Bộ đếm Word/Words nằm
+bên phải trên cùng, không chiếm diện tích phía dưới trang viết. Thanh tiêu đề
+cùng màu với nền trang và giữ các nút đóng/thu nhỏ/toàn màn hình của macOS.
+
+## Phím tắt
+
+| Phím | Thao tác |
+| --- | --- |
+| ⌘N | Trang mới |
+| ⌘O | Mở văn bản UTF-8 |
+| ⌘S | Lưu |
+| ⇧⌘S | Lưu thành tệp khác |
+| ⌘Z / ⇧⌘Z | Hoàn tác / làm lại |
+| ⇧⌘F | Toàn màn hình |
+
+Menu File và Edit chứa các thao tác tương ứng. Dán văn bản luôn bỏ định dạng.
+Mở tệp qua ⌘O; phiên bản này chưa đăng ký thành ứng dụng mặc định cho `.txt`.
+
+## Đếm từ và lưu bản đang viết
+
+Mỗi cụm phân cách bằng khoảng trắng, có ít nhất một chữ hoặc số, được tính là
+một từ. `don't` và `well-being` mỗi cụm là một từ; dấu câu đứng riêng không tính.
+Với tiếng Việt, đây là đếm theo khoảng trắng (ví dụ “Việt Nam” = 2), không phải
+tách từ theo ngữ nghĩa. Ký hiệu Markdown không tạo định dạng.
+
+Văn bản giữ trong máy. Các tài liệu đã có nơi lưu dùng autosave native macOS;
+⌘S vẫn lưu ngay. Đổi tên hoặc chuyển thư mục trên thanh tiêu đề cập nhật đích
+lưu hiện tại, không tạo thêm một bản ở tên cũ. Bản này không bật lịch sử phiên bản.
+
+Sau mỗi thay đổi, app còn lưu một bản khôi phục UTF-8 tại
+`~/Library/Application Support/Plain/draft.txt` (giữ đường dẫn từ tên cũ).
+Khi mở lại app, nội dung gần nhất được khôi phục thành trang Untitled;
+dùng Save để chọn tệp. Đây là một bản khôi phục gần nhất. Trang mới thay thế
+bản khôi phục sau khi xác nhận nội dung chưa lưu. Hộp thoại đóng tài liệu của
+macOS có thể yêu cầu đặt tên cho bản chưa lưu.
+
+Việc lưu tài liệu dùng safe-save của AppKit, bao gồm giữ metadata của file.
+Bản khôi phục được ghi bằng tệp tạm cùng thư mục rồi đổi tên. Tệp UTF-8 mở sai
+định dạng hoặc lỗi lưu sẽ được báo; app giữ văn bản trong editor.
+
+## Đồng bộ khi file được sửa ở ứng dụng khác
+
+Khi cửa sổ hoặc ứng dụng active trở lại, typeit kiểm tra ngay sau khi macOS
+hoàn tất chuyển focus. Một timer kiểm tra khoảng mỗi 2 giây, kể cả khi file
+được thay thế bằng thao tác lưu tệp tạm rồi rename. App so sánh nội dung đầy đủ,
+không chỉ dựa vào ngày sửa file. Khi đang mở hộp thoại, kiểm tra chờ hộp thoại đóng.
+
+Nếu chỉ bản trên đĩa thay đổi, typeit tự nạp lại, cập nhật số từ và giữ vị trí
+con trỏ/khung nhìn trong phạm vi văn bản mới. Nếu cả bản nháp và file đều thay
+đổi, hộp thoại hiển thị hai bản cạnh nhau và cho chọn:
+
+- **Keep typeit Draft**: giữ nội dung đang viết trong typeit; dùng bản này cho
+  lần lưu tiếp theo. Nếu đang bấm Save, app lưu bản đã chọn ngay.
+- **Use Disk Version**: nạp bản do ứng dụng khác lưu.
+- **Decide Later**: giữ nguyên hai bản, chặn lưu đè/autosave khi chưa giải quyết.
+  Cùng một thay đổi trên đĩa không hỏi lại theo timer; khi quay lại cửa sổ,
+  bấm Save hoặc có thay đổi mới, app cho chọn lại.
+
+Trước khi áp dụng một lựa chọn, hai bản được lưu vào
+`~/Library/Application Support/Plain/conflicts/<mốc-thời-gian>/` với tên
+`typeit-draft.txt`, `disk-version.txt` và `source-path.txt` để biết file gốc.
+Nếu không thể sao lưu hoặc file lại đổi trong lúc hộp thoại đang mở, app chưa
+áp dụng lựa chọn và kiểm tra lại. Chưa có tính năng ghép hai bản tự động.
+
+Cả Save và autosave kiểm tra lại nội dung trước khi ghi vào file hiện tại.
+Nếu file bị xóa, không đọc được hoặc không còn là UTF-8, app giữ bản nháp và
+không tự ghi đè/tạo lại file; dùng Save As để lưu một bản riêng. Nạp bản ngoài
+sẽ xóa lịch sử Undo cũ để tránh hoàn tác nhầm sang một phiên bản khác.
+
+## Phát triển
+
+Cần Rust stable và Xcode Command Line Tools. Mã ứng dụng nằm ở `src/`;
+`scripts/icon.swift` chỉ vẽ biểu tượng lúc đóng gói, không phải mã chạy của app.
+
+```sh
+./scripts/build.sh
+open output/typeit.app
+```
+
+Script đặt đầu ra Cargo và tệp icon trung gian ở thư mục tạm ngoài BoxSync.
+Chỉ gói app bàn giao nằm ở `output/`. Kiểm tra:
+
+```sh
+CARGO_TARGET_DIR=/private/tmp/plain-writer-build cargo test --locked
+CARGO_TARGET_DIR=/private/tmp/plain-writer-build cargo clippy --locked -- -D warnings
+```
+
+Tham khảo API: [objc2 AppKit](https://docs.rs/objc2-app-kit/0.3.2/objc2_app_kit/)
+và [text container margins của Apple](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/TextUILayer/Tasks/SetTextMargins.html).
