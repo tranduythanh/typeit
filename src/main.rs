@@ -41,6 +41,7 @@ struct Ui {
     editor: Retained<NSTextView>,
     scroll: Retained<NSScrollView>,
     counter: Retained<NSTextField>,
+    saved_status: Retained<NSTextField>,
     document: Retained<TextDocument>,
     controller: Retained<NSWindowController>,
 }
@@ -272,7 +273,7 @@ impl Delegate {
 
         let counter = NSTextField::labelWithString(ns_string!("0 Words"), mtm);
         counter.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        counter.setFrame(rect(0.0, 3.0, 112.0, 18.0));
+        counter.setFrame(rect(148.0, 3.0, 96.0, 18.0));
         counter.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
             0.58, 0.58, 0.58, 1.0,
         )));
@@ -280,7 +281,16 @@ impl Delegate {
         counter.setToolTip(Some(ns_string!(
             "Words separated by spaces; punctuation alone is ignored."
         )));
-        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 132.0, 24.0));
+        let saved_status = NSTextField::labelWithString(ns_string!("Not saved"), mtm);
+        saved_status.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        saved_status.setFrame(rect(0.0, 3.0, 144.0, 18.0));
+        saved_status.setAlignment(NSTextAlignment::Right);
+        saved_status.setAccessibilityLabel(Some(ns_string!("Save status")));
+        saved_status.setToolTip(Some(ns_string!(
+            "Last successful save or confirmation with Command-S, in local time."
+        )));
+        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 264.0, 24.0));
+        status.addSubview(&saved_status);
         status.addSubview(&counter);
         let accessory = NSTitlebarAccessoryViewController::new(mtm);
         accessory.setView(&status);
@@ -299,6 +309,7 @@ impl Delegate {
                 editor,
                 scroll,
                 counter,
+                saved_status,
                 document,
                 controller,
             })
@@ -371,6 +382,7 @@ impl Delegate {
         self.ivars().checking_file.set(true);
         let result = self.check_file_inner(force);
         self.ivars().checking_file.set(false);
+        self.refresh_saved_status();
         result
     }
 
@@ -572,9 +584,31 @@ impl Delegate {
     fn refresh(&self) {
         self.refresh_counter();
         self.ui().document.set_text(self.text());
+        self.refresh_saved_status();
         self.ui()
             .controller
             .synchronizeWindowTitleWithDocumentName();
+    }
+
+    fn refresh_saved_status(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let status = if self.ivars().read_error.borrow().is_some() {
+            "File unavailable".into()
+        } else {
+            ui.document.save_status()
+        };
+        ui.saved_status.setStringValue(&NSString::from_str(&status));
+        let (r, g, b) = if status.starts_with("Saved at ") {
+            (0.25, 0.46, 0.32)
+        } else {
+            (0.48, 0.48, 0.48)
+        };
+        ui.saved_status
+            .setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                r, g, b, 1.0,
+            )));
     }
 
     fn refresh_counter(&self) {
@@ -596,6 +630,7 @@ impl Delegate {
     }
 
     fn replace_text(&self, text: &str, path: Option<PathBuf>) {
+        self.ui().document.clear_save_time();
         self.ui().editor.setString(&NSString::from_str(text));
         if let Some(undo) = self.ui().editor.undoManager() {
             undo.removeAllActions();
@@ -657,7 +692,9 @@ impl Delegate {
             .fileURL()
             .and_then(|url| url.path())
             .map(|s| PathBuf::from(s.to_string()));
-        if !save_as && current.is_some() && !self.ui().document.isDocumentEdited() {
+        if !save_as && current.is_some() && !self.ui().document.has_changes() {
+            self.ui().document.record_save_time();
+            self.refresh_saved_status();
             return true;
         }
         let path = if let Some(path) = current.as_ref().filter(|_| !save_as) {
@@ -699,6 +736,8 @@ impl Delegate {
         match result {
             Ok(()) => {
                 self.ui().document.setFileURL(Some(&url));
+                self.ui().document.record_save_time();
+                *self.ivars().read_error.borrow_mut() = None;
                 self.ui()
                     .document
                     .updateChangeCount(NSDocumentChangeType::ChangeCleared);

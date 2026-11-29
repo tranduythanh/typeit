@@ -1,13 +1,13 @@
 [package]
 name = "typeit"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "A quiet, native plain-text editor for macOS"
 
 [dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.3"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSNotification", "NSObject", "NSString", "NSThread", "NSURL", "NSGeometry", "NSUndoManager", "NSData", "NSError", "NSDictionary", "NSTimer"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSNotification", "NSObject", "NSString", "NSThread", "NSURL", "NSGeometry", "NSUndoManager", "NSData", "NSError", "NSDictionary", "NSTimer", "NSDate", "NSDateFormatter", "NSLocale"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibilityProtocols", "NSButton", "NSScroller", "NSAppearance", "NSDocument", "NSDocumentController", "NSWindowController", "NSTitlebarAccessoryViewController", "NSViewController", "NSLayoutConstraint", "NSApplication", "NSAlert", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScrollView", "NSClipView", "NSText", "NSTextContainer", "NSTextField", "NSTextView", "NSView", "NSWindow"] }
 
 [profile.release]

@@ -13,6 +13,22 @@ pub struct Contents {
 }
 
 impl Contents {
+    pub fn has_changes(&self) -> bool {
+        self.baseline.as_deref().unwrap_or("") != self.text
+    }
+
+    pub fn save_status(&self, saved_at: Option<&str>) -> String {
+        if self.has_changes() {
+            "Unsaved changes".into()
+        } else if self.baseline.is_none() {
+            "Not saved".into()
+        } else if let Some(time) = saved_at {
+            format!("Saved at {time}")
+        } else {
+            "Loaded from disk".into()
+        }
+    }
+
     pub fn change(&self, disk: &str) -> Change {
         if disk == self.text {
             Change::MatchesDraft
@@ -39,6 +55,24 @@ mod tests {
             text: text.into(),
             baseline: Some(text.into()),
         }
+    }
+
+    #[test]
+    fn save_feedback_tracks_edits_and_never_claims_an_untitled_draft_is_saved() {
+        let mut contents = Contents::default();
+        assert_eq!(contents.save_status(None), "Not saved");
+        assert_eq!(contents.save_status(Some("09:15:00")), "Not saved");
+        contents.text = "draft".into();
+        assert_eq!(contents.save_status(None), "Unsaved changes");
+        contents = loaded("saved");
+        assert_eq!(contents.save_status(None), "Loaded from disk");
+        assert_eq!(contents.save_status(Some("09:15:00")), "Saved at 09:15:00");
+        contents.text.push('!');
+        assert_eq!(contents.save_status(Some("09:15:00")), "Unsaved changes");
+        contents.text.pop();
+        assert_eq!(contents.save_status(Some("09:15:00")), "Saved at 09:15:00");
+        contents.text.clear();
+        assert!(contents.has_changes());
     }
 
     #[test]

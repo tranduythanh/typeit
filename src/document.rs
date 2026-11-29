@@ -21,14 +21,15 @@ pub struct DocumentState {
     contents: RefCell<Contents>,
     stamp: RefCell<Option<FileStamp>>,
     loading: Cell<bool>,
+    saved_at: RefCell<Option<String>>,
 }
 
 use crate::sync::{Change, Contents};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{NSDocument, NSSaveOperationType};
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSCocoaErrorDomain, NSData, NSError, NSObjectProtocol, NSString,
-    NSURL, ns_string,
+    MainThreadMarker, NSArray, NSCocoaErrorDomain, NSData, NSDate, NSDateFormatter, NSError,
+    NSLocale, NSObjectProtocol, NSString, NSURL, ns_string,
 };
 
 define_class!(
@@ -152,6 +153,7 @@ impl TextDocument {
             return Err(error);
         }
         *self.ivars().stamp.borrow_mut() = file_stamp(&url);
+        self.clear_save_time();
         Ok(self.ivars().contents.borrow().text.clone())
     }
 
@@ -200,6 +202,7 @@ impl TextDocument {
         if success && (writes_current_file || operation == NSSaveOperationType::SaveAsOperation) {
             self.ivars().contents.borrow_mut().baseline = Some(written);
             *self.ivars().stamp.borrow_mut() = file_stamp(url);
+            self.record_save_time();
         }
         success
     }
@@ -214,6 +217,31 @@ impl TextDocument {
 
     pub fn set_text(&self, text: String) {
         self.ivars().contents.borrow_mut().text = text;
+    }
+
+    pub fn record_save_time(&self) {
+        let formatter = NSDateFormatter::new();
+        let locale =
+            NSLocale::initWithLocaleIdentifier(NSLocale::alloc(), ns_string!("en_US_POSIX"));
+        formatter.setLocale(Some(&locale));
+        formatter.setDateFormat(Some(ns_string!("HH:mm:ss")));
+        *self.ivars().saved_at.borrow_mut() =
+            Some(formatter.stringFromDate(&NSDate::date()).to_string());
+    }
+
+    pub fn clear_save_time(&self) {
+        *self.ivars().saved_at.borrow_mut() = None;
+    }
+
+    pub fn has_changes(&self) -> bool {
+        self.ivars().contents.borrow().has_changes()
+    }
+
+    pub fn save_status(&self) -> String {
+        self.ivars()
+            .contents
+            .borrow()
+            .save_status(self.ivars().saved_at.borrow().as_deref())
     }
 
     pub fn set_baseline(&self, text: Option<String>) {

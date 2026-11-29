@@ -46,6 +46,12 @@ Văn bản giữ trong máy. Các tài liệu đã có nơi lưu dùng autosave 
 ⌘S vẫn lưu ngay. Đổi tên hoặc chuyển thư mục trên thanh tiêu đề cập nhật đích
 lưu hiện tại, không tạo thêm một bản ở tên cũ. Bản này không bật lịch sử phiên bản.
 
+Cạnh bộ đếm từ, `Saved at HH:mm:ss` xác nhận lần lưu thành công theo giờ máy.
+⌘S trên tệp không có thay đổi cũng xác nhận lại giờ ngay. Gõ tiếp sẽ hiện
+`Unsaved changes`; autosave thành công cập nhật trạng thái trong khoảng 2 giây.
+Trang mới hiện `Not saved`; tệp vừa mở/nạp lại hiện `Loaded from disk`.
+Hủy hoặc lỗi lưu không tạo mốc giờ lưu mới.
+
 Sau mỗi thay đổi, app còn lưu một bản khôi phục UTF-8 tại
 `~/Library/Application Support/Plain/draft.txt` (giữ đường dẫn từ tên cũ).
 Khi mở lại app, nội dung gần nhất được khôi phục thành trang Untitled;
@@ -92,9 +98,14 @@ Cần Rust stable và Xcode Command Line Tools. Mã ứng dụng nằm ở `src/
 `scripts/icon.swift` chỉ vẽ biểu tượng lúc đóng gói, không phải mã chạy của app.
 
 ```sh
-./scripts/build.sh
+make build
+make install
 open output/typeit.app
 ```
+
+`make` tương đương `make build`. `make install` build và cài vào
+`/Applications/typeit.app`; mở lại app để dùng bản mới. Có thể đổi đích bằng
+`make install APP_DIR="$HOME/Applications"`. `make test` chạy các unit test.
 
 Script đặt đầu ra Cargo và tệp icon trung gian ở thư mục tạm ngoài BoxSync.
 Chỉ gói app bàn giao nằm ở `output/`. Kiểm tra:
