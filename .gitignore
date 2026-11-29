@@ -14,5 +14,6 @@
 
 # Local writing data and logs
 /draft.txt
+/session*.plist
 /conflicts/
 *.log

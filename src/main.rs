@@ -56,6 +56,8 @@ struct State {
     read_error: RefCell<Option<String>>,
     timer: OnceCell<Retained<NSTimer>>,
     dark_mode: Cell<bool>,
+    recovered: RefCell<Option<storage::Session>>,
+    recovery_blocked: Cell<bool>,
 }
 
 define_class!(
@@ -84,6 +86,7 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             if self.confirm_replacement() {
+                self.recover();
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
@@ -331,21 +334,7 @@ impl Delegate {
             .timer
             .set(timer)
             .expect("timer initialized once");
-        if let Some(path) = storage::draft_path() {
-            match std::fs::read_to_string(path) {
-                Ok(text) if !text.is_empty() => {
-                    self.ui().editor.setString(&NSString::from_str(&text));
-                    self.refresh();
-                    self.ui()
-                        .document
-                        .updateChangeCount(NSDocumentChangeType::ChangeDone);
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    self.show_error("Couldn’t restore the draft", &error.to_string());
-                }
-                _ => {}
-            }
-        }
+        self.restore_session();
         self.refresh();
         let ui = self.ui();
         ui.window.center();
@@ -354,6 +343,7 @@ impl Delegate {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+        self.schedule_activation_check();
     }
 
     fn ui(&self) -> &Ui {
@@ -410,6 +400,7 @@ impl Delegate {
         let result = self.check_file_inner(force);
         self.ivars().checking_file.set(false);
         self.refresh_saved_status();
+        self.recover();
         result
     }
 
@@ -691,13 +682,75 @@ impl Delegate {
         }
     }
 
+    fn restore_session(&self) {
+        let session = storage::session_path().and_then(|path| match storage::load_session(&path) {
+            Ok(session) => Some(session),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                // Preserve a damaged/unreadable snapshot before any future recovery write.
+                let backup = path.with_extension(format!("unreadable-{}.plist", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+                let preserved = std::fs::rename(&path, &backup).is_ok();
+                self.ivars().recovery_blocked.set(!preserved);
+                self.show_error("Couldn’t restore the previous session", &format!("{error}\n\nThe previous session is kept at {}. Your saved documents are unchanged.", if preserved { backup.display() } else { path.display() }));
+                None
+            }
+        });
+        let loaded = session.is_some();
+        let session = session.unwrap_or_else(|| {
+            let text = storage::draft_path()
+                .and_then(|path| match std::fs::read_to_string(path) {
+                    Ok(text) => Some(text),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        self.show_error("Couldn’t restore the draft", &error.to_string());
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            storage::Session {
+                path: None,
+                contents: sync::Contents {
+                    text,
+                    baseline: None,
+                },
+            }
+        });
+        let ui = self.ui();
+        let url = session
+            .path
+            .as_ref()
+            .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
+        ui.document.setFileURL(url.as_deref());
+        ui.document.set_baseline(session.contents.baseline.clone());
+        ui.editor
+            .setString(&NSString::from_str(&session.contents.text));
+        self.refresh();
+        if session.contents.has_changes() {
+            ui.document
+                .updateChangeCount(NSDocumentChangeType::ChangeDone);
+        }
+        *self.ivars().recovered.borrow_mut() = loaded.then_some(session);
+    }
+
     fn recover(&self) {
-        let result = storage::draft_path()
+        if self.ivars().recovery_blocked.get() {
+            return;
+        }
+        let session = storage::Session {
+            path: self
+                .ui()
+                .document
+                .fileURL()
+                .and_then(|u| u.path())
+                .map(|s| PathBuf::from(s.to_string())),
+            contents: self.ui().document.contents(),
+        };
+        if self.ivars().recovered.borrow().as_ref() == Some(&session) {
+            return;
+        }
+        let result = storage::session_path()
             .ok_or_else(|| std::io::Error::other("Home directory unavailable"))
-            .and_then(|path| {
-                std::fs::create_dir_all(path.parent().unwrap())?;
-                storage::atomic_write(&path, self.text().as_bytes())
-            });
+            .and_then(|path| storage::save_session(&path, &session));
         if let Err(error) = result {
             if !self.ivars().recovery_failed.replace(true) {
                 self.show_error(
@@ -707,6 +760,7 @@ impl Delegate {
             }
         } else {
             self.ivars().recovery_failed.set(false);
+            *self.ivars().recovered.borrow_mut() = Some(session);
         }
     }
 
@@ -770,6 +824,7 @@ impl Delegate {
                     .document
                     .updateChangeCount(NSDocumentChangeType::ChangeCleared);
                 self.refresh();
+                self.recover();
                 true
             }
             Err(error) => {
@@ -794,7 +849,14 @@ impl Delegate {
         alert.addButtonWithTitle(ns_string!("Don’t Save"));
         match alert.runModal() {
             1000 => self.save(false),
-            1002 => true,
+            1002 => {
+                if self.ui().document.fileURL().is_some() {
+                    self.load_disk()
+                } else {
+                    self.replace_text("", None);
+                    true
+                }
+            }
             _ => false,
         }
     }

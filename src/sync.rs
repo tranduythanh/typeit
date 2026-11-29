@@ -6,7 +6,7 @@ pub enum Change {
     Conflict,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contents {
     pub text: String,
     pub baseline: Option<String>,

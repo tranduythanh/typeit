@@ -219,6 +219,10 @@ impl TextDocument {
         self.ivars().contents.borrow_mut().text = text;
     }
 
+    pub fn contents(&self) -> Contents {
+        self.ivars().contents.borrow().clone()
+    }
+
     pub fn record_save_time(&self) {
         let formatter = NSDateFormatter::new();
         let locale =

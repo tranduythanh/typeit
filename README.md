@@ -65,12 +65,24 @@ Cạnh bộ đếm từ, `Saved at HH:mm:ss` xác nhận lần lưu thành công
 Trang mới hiện `Not saved`; tệp vừa mở/nạp lại hiện `Loaded from disk`.
 Hủy hoặc lỗi lưu không tạo mốc giờ lưu mới.
 
-Sau mỗi thay đổi, app còn lưu một bản khôi phục UTF-8 tại
-`~/Library/Application Support/Plain/draft.txt` (giữ đường dẫn từ tên cũ).
-Khi mở lại app, nội dung gần nhất được khôi phục thành trang Untitled;
-dùng Save để chọn tệp. Đây là một bản khôi phục gần nhất. Trang mới thay thế
-bản khôi phục sau khi xác nhận nội dung chưa lưu. Hộp thoại đóng tài liệu của
-macOS có thể yêu cầu đặt tên cho bản chưa lưu.
+App tự nhớ file đang viết. Khi mở lại, thanh tiêu đề và ⌘S tiếp tục dùng đúng
+file đó. Nếu file đã đổi khi app đóng và không còn bản nháp chưa lưu, app nạp
+nội dung mới trên đĩa. Nếu cả bản nháp và file đều đổi, hộp thoại chọn phiên
+bản xuất hiện như khi sửa bằng app khác. File bị xóa/không đọc được sẽ được
+báo; nội dung khôi phục vẫn ở editor, dùng Save As để lưu riêng.
+
+Trạng thái khôi phục nằm tại
+`~/Library/Application Support/Plain/session.plist`: đường dẫn file, bản đang
+viết và bản gốc để so sánh xung đột được ghi cùng nhau bằng thay thế nguyên tử.
+Sau mỗi lần sửa, mở/lưu file và khi thoát, app cập nhật trạng thái; kiểm tra
+định kỳ cũng ghi nhận đổi tên/chuyển vị trí từ thanh tiêu đề. Không ghi lại
+nếu trạng thái không đổi. Chỉ giữ một tài liệu gần nhất. Trang mới chưa có
+file vẫn mở lại thành Untitled; chọn Don’t Save sẽ bỏ các thay đổi đó, không
+khôi phục chúng vào lần sau. Cancel giữ nguyên phiên đang viết.
+
+Lần nâng cấp đầu, app đọc `draft.txt` cũ nếu chưa có `session.plist`, giữ bản
+khôi phục cũ nguyên vẹn. Vì bản cũ không lưu đường dẫn, cần mở/lưu file một
+lần để thiết lập liên kết; từ đó app tự nhớ. Các tệp này chỉ nằm trên máy.
 
 Việc lưu tài liệu dùng safe-save của AppKit, bao gồm giữ metadata của file.
 Bản khôi phục được ghi bằng tệp tạm cùng thư mục rồi đổi tên. Tệp UTF-8 mở sai
