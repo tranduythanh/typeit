@@ -3,7 +3,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
     NSString, NSTimer, NSURL, ns_string,
 };
 use std::{
@@ -23,6 +23,17 @@ fn word_count(text: &str) -> usize {
     text.split_whitespace()
         .filter(|word| word.chars().any(char::is_alphanumeric))
         .count()
+}
+
+fn selection_word_count(text: &NSString, range: NSRange) -> Option<usize> {
+    if range.length == 0
+        || range.location > text.length()
+        || range.length > text.length() - range.location
+    {
+        return None;
+    }
+    // AppKit ranges use UTF-16 offsets, including when the text contains emoji.
+    Some(word_count(&text.substringWithRange(range).to_string()))
 }
 
 struct Ui {
@@ -94,7 +105,12 @@ define_class!(
         }
     }
 
-    unsafe impl NSTextViewDelegate for Delegate {}
+    unsafe impl NSTextViewDelegate for Delegate {
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn selection_changed(&self, _: &NSNotification) {
+            self.refresh_counter();
+        }
+    }
     unsafe impl NSTextDelegate for Delegate {
         #[unsafe(method(textDidChange:))]
         fn text_changed(&self, _: &NSNotification) {
@@ -554,17 +570,29 @@ impl Delegate {
     }
 
     fn refresh(&self) {
-        let count = word_count(&self.text());
-        self.ui()
-            .counter
-            .setStringValue(&NSString::from_str(&format!(
-                "{count} {}",
-                if count == 1 { "Word" } else { "Words" }
-            )));
+        self.refresh_counter();
         self.ui().document.set_text(self.text());
         self.ui()
             .controller
             .synchronizeWindowTitleWithDocumentName();
+    }
+
+    fn refresh_counter(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let text = ui.editor.string();
+        let selected = selection_word_count(&text, ui.editor.selectedRange());
+        let count = selected.unwrap_or_else(|| word_count(&text.to_string()));
+        ui.counter.setStringValue(&NSString::from_str(&format!(
+            "{count} {}",
+            if count == 1 { "Word" } else { "Words" }
+        )));
+        ui.counter.setToolTip(Some(if selected.is_some() {
+            ns_string!("Counting selected text. Clear the selection to count the whole document.")
+        } else {
+            ns_string!("Counting the whole document. Select text to count only the selection.")
+        }));
     }
 
     fn replace_text(&self, text: &str, path: Option<PathBuf>) {
@@ -796,7 +824,31 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::word_count;
+    use super::{selection_word_count, word_count};
+    use objc2_foundation::{NSRange, NSString};
+
+    #[test]
+    fn selection_counts_use_utf16_and_empty_selection_counts_the_document() {
+        let text = NSString::from_str("🙂 Xin chào Việt Nam — !!!");
+        assert_eq!(word_count(&text.to_string()), 4);
+        assert_eq!(selection_word_count(&text, NSRange::new(3, 8)), Some(2));
+        assert_eq!(selection_word_count(&text, NSRange::new(7, 2)), Some(1));
+        assert_eq!(selection_word_count(&text, NSRange::new(0, 2)), Some(0));
+        assert_eq!(selection_word_count(&text, NSRange::new(3, 0)), None);
+        assert_eq!(
+            selection_word_count(&text, NSRange::new(usize::MAX, 1)),
+            None
+        );
+        assert_eq!(
+            selection_word_count(&text, NSRange::new(text.length(), 1)),
+            None
+        );
+        let combining = NSString::from_str("🙂 Vie\u{302}\u{323}t Nam");
+        assert_eq!(
+            selection_word_count(&combining, NSRange::new(3, 6)),
+            Some(1)
+        );
+    }
     #[test]
     fn counts_plain_text_without_interpreting_markup() {
         for (text, expected) in [

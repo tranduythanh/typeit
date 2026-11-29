@@ -38,6 +38,10 @@ một từ. `don't` và `well-being` mỗi cụm là một từ; dấu câu đ�
 Với tiếng Việt, đây là đếm theo khoảng trắng (ví dụ “Việt Nam” = 2), không phải
 tách từ theo ngữ nghĩa. Ký hiệu Markdown không tạo định dạng.
 
+Khi bôi đen văn bản, bộ đếm trên thanh tiêu đề tự chuyển sang số từ trong vùng
+được chọn. Bỏ chọn để trở lại số từ của toàn bộ tài liệu. Chọn riêng dấu câu
+hoặc emoji sẽ hiện 0 Words; bôi đen không làm tài liệu bị đánh dấu đã sửa.
+
 Văn bản giữ trong máy. Các tài liệu đã có nơi lưu dùng autosave native macOS;
 ⌘S vẫn lưu ngay. Đổi tên hoặc chuyển thư mục trên thanh tiêu đề cập nhật đích
 lưu hiện tại, không tạo thêm một bản ở tên cũ. Bản này không bật lịch sử phiên bản.
