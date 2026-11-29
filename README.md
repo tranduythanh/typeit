@@ -1,7 +1,7 @@
 # typeit
 
-Ứng dụng viết văn bản thuần bằng Rust + AppKit, dành cho macOS. Nền trắng dịu,
-font Helvetica Neue 21 pt, cột chữ rộng tối đa khoảng 700 pt và bộ đếm từ ở góc
+Ứng dụng viết văn bản thuần bằng Rust + AppKit, dành cho macOS. Có Light/Dark,
+font Helvetica Neue 16 pt, cột chữ rộng tối đa khoảng 700 pt và bộ đếm từ ở góc
 trên bên phải, cùng thanh tiêu đề tài liệu. Không phân tích hay hiển thị Markdown.
 
 ## Chạy
@@ -27,9 +27,22 @@ cùng màu với nền trang và giữ các nút đóng/thu nhỏ/toàn màn hì
 | ⇧⌘S | Lưu thành tệp khác |
 | ⌘Z / ⇧⌘Z | Hoàn tác / làm lại |
 | ⇧⌘F | Toàn màn hình |
+| ⇧⌘L | Chuyển Light/Dark |
 
 Menu File và Edit chứa các thao tác tương ứng. Dán văn bản luôn bỏ định dạng.
 Mở tệp qua ⌘O; phiên bản này chưa đăng ký thành ứng dụng mặc định cho `.txt`.
+
+## Giao diện
+
+Chọn **View → Dark Mode** hoặc **⇧⌘L** để chuyển sáng/tối ngay, kể cả khi đang
+viết hoặc bôi đen. Dấu tích cho biết Dark Mode đang bật. App nhớ lựa chọn
+cho lần mở sau, độc lập với giao diện hệ thống; lần đầu mặc định Light.
+
+Cả hai theme dùng Helvetica Neue 16 pt, chiều cao dòng 26 pt theo phần văn bản
+thường của Typora Night trên macOS. Dark dùng nền `#363B40`, chữ `#B8BFC6`;
+Light dùng nền trắng, chữ `#333333`. Thanh tiêu đề, con trỏ, bộ đếm và trạng
+thái lưu đổi màu cùng trang. Đổi theme chỉ đổi cách hiển thị, không sửa nội
+dung tệp hoặc đánh dấu tài liệu đã chỉnh sửa. Chưa có bộ chọn font/cỡ chữ riêng.
 
 ## Đếm từ và lưu bản đang viết
 

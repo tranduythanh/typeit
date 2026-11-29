@@ -4,7 +4,7 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
-    NSString, NSTimer, NSURL, ns_string,
+    NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -55,6 +55,7 @@ struct State {
     deferred_disk: RefCell<Option<String>>,
     read_error: RefCell<Option<String>>,
     timer: OnceCell<Retained<NSTimer>>,
+    dark_mode: Cell<bool>,
 }
 
 define_class!(
@@ -174,6 +175,15 @@ define_class!(
 
         #[unsafe(method(saveDocumentAs:))]
         fn save_document_as(&self, _: Option<&AnyObject>) { self.save(true); }
+
+        #[unsafe(method(toggleDarkMode:))]
+        fn toggle_dark_mode(&self, item: &NSMenuItem) {
+            let dark = !self.ivars().dark_mode.get();
+            self.ivars().dark_mode.set(dark);
+            NSUserDefaults::standardUserDefaults().setBool_forKey(dark, ns_string!("DarkMode"));
+            item.setState(if dark { NSControlStateValueOn } else { NSControlStateValueOff });
+            self.apply_theme();
+        }
     }
 );
 
@@ -187,8 +197,10 @@ impl Delegate {
     fn build_ui(&self) {
         let mtm = self.mtm();
         let app = NSApplication::sharedApplication(mtm);
+        self.ivars()
+            .dark_mode
+            .set(NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("DarkMode")));
         self.build_menu(&app);
-        let paper = NSColor::colorWithSRGBRed_green_blue_alpha(0.985, 0.985, 0.985, 1.0);
         // Retained by State; automatic release on close is disabled below.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -206,13 +218,9 @@ impl Delegate {
             window.setReleasedWhenClosed(false);
         }
         window.setTitle(ns_string!("typeit"));
-        window.setAppearance(
-            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref(),
-        );
         window.setTitleVisibility(NSWindowTitleVisibility::Visible);
         window.setToolbarStyle(NSWindowToolbarStyle::Expanded);
         window.setTitlebarAppearsTransparent(true);
-        window.setBackgroundColor(Some(&paper));
         window.setContentMinSize(NSSize::new(420.0, 320.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         let content = window.contentView().expect("window content view");
@@ -225,7 +233,6 @@ impl Delegate {
         );
         scroll.setBorderType(NSBorderType::NoBorder);
         scroll.setDrawsBackground(true);
-        scroll.setBackgroundColor(&paper);
         scroll.setHasVerticalScroller(true);
         scroll.setHasHorizontalScroller(false);
         scroll.setAutohidesScrollers(true);
@@ -246,19 +253,14 @@ impl Delegate {
             container.setWidthTracksTextView(true);
             container.setHeightTracksTextView(false);
         }
-        let font = NSFont::fontWithName_size(ns_string!("Helvetica Neue"), 21.0)
-            .unwrap_or_else(|| NSFont::systemFontOfSize(21.0));
+        let font = NSFont::fontWithName_size(ns_string!("Helvetica Neue"), 16.0)
+            .unwrap_or_else(|| NSFont::systemFontOfSize(16.0));
         editor.setFont(Some(&font));
-        editor.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-            0.17, 0.17, 0.17, 1.0,
-        )));
-        editor.setBackgroundColor(&paper);
-        editor.setInsertionPointColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-            0.23, 0.23, 0.23, 1.0,
-        )));
+        editor.setUsesAdaptiveColorMappingForDarkAppearance(false);
         let paragraph = NSMutableParagraphStyle::new();
-        paragraph.setLineSpacing(9.0);
-        paragraph.setParagraphSpacing(12.0);
+        // Typora Night uses 16px type with a 26px line box; CSS pixels map to macOS points.
+        paragraph.setMinimumLineHeight(26.0);
+        paragraph.setMaximumLineHeight(26.0);
         editor.setDefaultParagraphStyle(Some(&paragraph));
         editor.setContinuousSpellCheckingEnabled(false);
         editor.setAutomaticSpellingCorrectionEnabled(false);
@@ -274,9 +276,6 @@ impl Delegate {
         let counter = NSTextField::labelWithString(ns_string!("0 Words"), mtm);
         counter.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         counter.setFrame(rect(148.0, 3.0, 96.0, 18.0));
-        counter.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-            0.58, 0.58, 0.58, 1.0,
-        )));
         counter.setAlignment(NSTextAlignment::Right);
         counter.setToolTip(Some(ns_string!(
             "Words separated by spaces; punctuation alone is ignored."
@@ -315,6 +314,7 @@ impl Delegate {
             })
             .ok()
             .expect("UI initialized once");
+        self.apply_theme();
         self.layout();
         // A timer also catches editors that replace a file by renaming a temporary file.
         let timer = unsafe {
@@ -358,6 +358,33 @@ impl Delegate {
 
     fn ui(&self) -> &Ui {
         self.ivars().ui.get().expect("UI ready")
+    }
+
+    fn apply_theme(&self) {
+        let ui = self.ui();
+        let dark = self.ivars().dark_mode.get();
+        let appearance = NSAppearance::appearanceNamed(unsafe {
+            if dark {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        });
+        NSApplication::sharedApplication(self.mtm()).setAppearance(appearance.as_deref());
+        let (paper, ink, muted) = if dark {
+            (0x363b40, 0xb8bfc6, 0xa5adb5)
+        } else {
+            (0xffffff, 0x333333, 0x949494)
+        };
+        let paper = color(paper);
+        let ink = color(ink);
+        ui.window.setBackgroundColor(Some(&paper));
+        ui.scroll.setBackgroundColor(&paper);
+        ui.editor.setBackgroundColor(&paper);
+        ui.editor.setTextColor(Some(&ink));
+        ui.editor.setInsertionPointColor(Some(&ink));
+        ui.counter.setTextColor(Some(&color(muted)));
+        self.refresh_saved_status();
     }
 
     fn layout(&self) {
@@ -600,15 +627,16 @@ impl Delegate {
             ui.document.save_status()
         };
         ui.saved_status.setStringValue(&NSString::from_str(&status));
-        let (r, g, b) = if status.starts_with("Saved at ") {
-            (0.25, 0.46, 0.32)
-        } else {
-            (0.48, 0.48, 0.48)
+        let ink = match (
+            self.ivars().dark_mode.get(),
+            status.starts_with("Saved at "),
+        ) {
+            (true, true) => 0x9acba6,
+            (true, false) => 0xa5adb5,
+            (false, true) => 0x407552,
+            (false, false) => 0x7a7a7a,
         };
-        ui.saved_status
-            .setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                r, g, b, 1.0,
-            )));
+        ui.saved_status.setTextColor(Some(&color(ink)));
     }
 
     fn refresh_counter(&self) {
@@ -807,13 +835,16 @@ impl Delegate {
             ),
             (
                 "View",
-                vec![(
-                    "Enter Full Screen",
-                    sel!(toggleFullScreen:),
-                    "f",
-                    true,
-                    false,
-                )],
+                vec![
+                    ("Dark Mode", sel!(toggleDarkMode:), "l", true, true),
+                    (
+                        "Enter Full Screen",
+                        sel!(toggleFullScreen:),
+                        "f",
+                        true,
+                        false,
+                    ),
+                ],
             ),
         ] {
             let root = NSMenuItem::new(self.mtm());
@@ -835,6 +866,13 @@ impl Delegate {
                         item.setTarget(Some(self));
                     }
                 }
+                if action == sel!(toggleDarkMode:) {
+                    item.setState(if self.ivars().dark_mode.get() {
+                        NSControlStateValueOn
+                    } else {
+                        NSControlStateValueOff
+                    });
+                }
                 if shift {
                     item.setKeyEquivalentModifierMask(
                         NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
@@ -851,6 +889,15 @@ impl Delegate {
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+fn color(rgb: u32) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from((rgb >> 16) & 255) / 255.0,
+        f64::from((rgb >> 8) & 255) / 255.0,
+        f64::from(rgb & 255) / 255.0,
+        1.0,
+    )
 }
 
 fn main() {
