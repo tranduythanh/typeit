@@ -16,3 +16,4 @@ install: build
 
 test:
 	PATH="$(HOME)/.cargo/bin:$$PATH" cargo test --locked
+	PATH="$(HOME)/.cargo/bin:$$PATH" cargo run --locked --example check_spacing

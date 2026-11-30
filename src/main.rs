@@ -15,6 +15,7 @@ mod document;
 mod sidebar;
 mod storage;
 mod sync;
+mod typography;
 use document::TextDocument;
 use sync::Change;
 
@@ -349,11 +350,7 @@ impl Delegate {
             .unwrap_or_else(|| NSFont::systemFontOfSize(16.0));
         editor.setFont(Some(&font));
         editor.setUsesAdaptiveColorMappingForDarkAppearance(false);
-        let paragraph = NSMutableParagraphStyle::new();
-        // Typora Night uses 16px type with a 26px line box; CSS pixels map to macOS points.
-        paragraph.setMinimumLineHeight(26.0);
-        paragraph.setMaximumLineHeight(26.0);
-        editor.setDefaultParagraphStyle(Some(&paragraph));
+        editor.setDefaultParagraphStyle(Some(&typography::default_style()));
         editor.setContinuousSpellCheckingEnabled(false);
         editor.setAutomaticSpellingCorrectionEnabled(false);
         editor.setAutomaticQuoteSubstitutionEnabled(false);
@@ -846,6 +843,7 @@ impl Delegate {
     }
 
     fn refresh(&self) {
+        typography::apply(&self.ui().editor);
         self.refresh_counter();
         self.ui().document.set_text(self.text());
         self.refresh_saved_status();

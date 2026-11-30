@@ -43,7 +43,12 @@ viết hoặc bôi đen. Dấu tích cho biết Dark Mode đang bật. App nhớ
 cho lần mở sau, độc lập với giao diện hệ thống; lần đầu mặc định Light.
 
 Cả hai theme dùng Helvetica Neue 16 pt, chiều cao dòng 26 pt theo phần văn bản
-thường của Typora Night trên macOS. Dark dùng nền `#363B40`, chữ `#B8BFC6`;
+thường của Typora Night trên macOS, với khoảng cách thêm 24 pt giữa các đoạn.
+Một Enter tạo đoạn mới; dòng tự cuốn trong cùng đoạn vẫn cách 26 pt. Nếu file
+đã có một dòng trống giữa hai đoạn, dòng đó cung cấp khoảng cách 24 pt thay
+vì cộng thêm lần nữa. Các dòng trống bổ sung vẫn tạo thêm khoảng trống.
+Đây chỉ là cách hiển thị: app giữ nguyên mọi ký tự và xuống dòng khi lưu.
+Dark dùng nền `#363B40`, chữ `#B8BFC6`;
 Light dùng nền trắng, chữ `#333333`. Thanh tiêu đề, con trỏ, bộ đếm và trạng
 thái lưu đổi màu cùng trang. Đổi theme chỉ đổi cách hiển thị, không sửa nội
 dung tệp hoặc đánh dấu tài liệu đã chỉnh sửa. Chưa có bộ chọn font/cỡ chữ riêng.
@@ -151,6 +156,9 @@ open output/typeit.app
 `make` tương đương `make build`. `make install` build và cài vào
 `/Applications/typeit.app`; mở lại app để dùng bản mới. Có thể đổi đích bằng
 `make install APP_DIR="$HOME/Applications"`. `make test` chạy các unit test.
+Lệnh này cũng đo khoảng cách thực bằng TextKit trên main thread qua
+`examples/check_spacing.rs`, gồm dòng tự cuốn, xuống dòng LF/CRLF/CR, Unicode
+và bảo toàn vùng nhập đang ghép dấu (IME).
 
 Script đặt đầu ra Cargo và tệp icon trung gian ở thư mục tạm ngoài BoxSync.
 Chỉ gói app bàn giao nằm ở `output/`. Kiểm tra:
