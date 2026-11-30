@@ -19,6 +19,14 @@ cùng màu với nền trang và giữ các nút đóng/thu nhỏ/toàn màn hì
 Nút **☰ Menu** bên phải mở nhanh New, Open, Open Folder, Save, Save As và các
 chế độ View. Nút **Toggle Sidebar** cạnh đó bật/tắt danh sách file bên trái.
 
+Chuột phải lên tên file mở **Show in Finder**, **Copy Relative Path** và
+**Copy Path**. Show in Finder mở thư mục chứa file và chọn file đó. Copy Path
+lấy đường dẫn đầy đủ, giữ nguyên dấu cách và tiếng Việt, không mã hóa thành URL.
+Đường dẫn tương đối tính từ thư mục đang duyệt trong sidebar, kể cả khi sidebar
+đang đóng; file ở ngoài thư mục dùng `../`. Nếu chưa chọn thư mục, dùng thư mục
+chứa file làm gốc. Menu dùng đường dẫn hiện tại sau Save As/đổi tên/chuyển nơi
+lưu. Tài liệu Untitled chưa lưu chưa có đường dẫn để sao chép.
+
 ## Phím tắt
 
 | Phím | Thao tác |

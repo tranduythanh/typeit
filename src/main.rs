@@ -3,8 +3,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSCopying, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
+    MainThreadMarker, NSArray, NSCopying, NSIndexSet, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -12,10 +12,12 @@ use std::{
 };
 
 mod document;
+mod paths;
 mod sidebar;
 mod storage;
 mod sync;
 mod typography;
+mod window;
 use document::TextDocument;
 use sync::Change;
 
@@ -80,6 +82,7 @@ define_class!(
     unsafe impl NSMenuItemValidation for Delegate {
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let enabled = !matches!(item.action(), Some(action) if action == sel!(showFileInFinder:) || action == sel!(pathToClipboard:) || action == sel!(relativePathToClipboard:)) || self.current_file().is_some();
             let checked = match item.action() {
                 Some(action) if action == sel!(toggleDarkMode:) => Some(self.ivars().dark_mode.get()),
                 Some(action) if action == sel!(toggleSidebar:) => Some(self.ivars().sidebar_visible.get()),
@@ -88,7 +91,7 @@ define_class!(
             if let Some(checked) = checked {
                 item.setState(if checked { NSControlStateValueOn } else { NSControlStateValueOff });
             }
-            true
+            enabled
         }
     }
 
@@ -131,6 +134,11 @@ define_class!(
     }
 
     unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(window:shouldPopUpDocumentPathMenu:))]
+        fn document_path_menu(&self, _: &NSWindow, menu: &NSMenu) -> bool {
+            self.prepare_path_menu(menu)
+        }
+
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_became_key(&self, _: &NSNotification) { self.schedule_activation_check(); }
 
@@ -162,6 +170,30 @@ define_class!(
     }
 
     impl Delegate {
+        #[unsafe(method(showFileInFinder:))]
+        fn show_file_in_finder(&self, _: Option<&AnyObject>) {
+            if let Some(url) = self.ui().document.fileURL() {
+                NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
+            }
+        }
+
+        #[unsafe(method(pathToClipboard:))]
+        fn copy_file_path(&self, _: Option<&AnyObject>) {
+            if let Some(path) = self.current_file() { self.copy_path(&path); }
+        }
+
+        #[unsafe(method(relativePathToClipboard:))]
+        fn copy_relative_file_path(&self, _: Option<&AnyObject>) {
+            if let Some(path) = self.current_file() {
+                let base = self.ivars().sidebar_folder.borrow().clone().or_else(|| path.parent().map(|p| p.to_owned()));
+                if let Some(relative) = base.as_deref().and_then(|base| paths::relative_path(&path, base)) {
+                    self.copy_path(&relative);
+                } else {
+                    self.show_error("Couldn’t copy the relative path", "Please choose a folder in the sidebar and try again.");
+                }
+            }
+        }
+
         #[unsafe(method(checkFileTimer:))]
         fn check_file_timer(&self, _: &NSTimer) {
             self.check_file(false);
@@ -299,18 +331,7 @@ impl Delegate {
             .map(|s| PathBuf::from(s.to_string()));
         self.build_menu(&app);
         // Retained by State; automatic release on close is disabled below.
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect(0.0, 0.0, 1040.0, 760.0),
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
+        let window = window::TypeitWindow::new(mtm, rect(0.0, 0.0, 1040.0, 760.0)).into_super();
         unsafe {
             window.setReleasedWhenClosed(false);
         }
@@ -516,12 +537,51 @@ impl Delegate {
             .setMinSize(NSSize::new(0.0, ui.scroll.contentSize().height));
     }
 
+    fn prepare_path_menu(&self, menu: &NSMenu) -> bool {
+        if self.current_file().is_none() {
+            return false;
+        }
+        menu.removeAllItems();
+        for (title, action) in [
+            ("Show in Finder", sel!(showFileInFinder:)),
+            ("Copy Relative Path", sel!(relativePathToClipboard:)),
+            ("Copy Path", sel!(pathToClipboard:)),
+        ] {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(self.mtm()),
+                    &NSString::from_str(title),
+                    Some(action),
+                    ns_string!(""),
+                )
+            };
+            unsafe {
+                item.setTarget(Some(self));
+            }
+            menu.addItem(&item);
+        }
+        true
+    }
+
     fn current_file(&self) -> Option<PathBuf> {
         self.ui()
             .document
             .fileURL()
             .and_then(|u| u.path())
             .map(|s| PathBuf::from(s.to_string()))
+    }
+
+    fn copy_path(&self, path: &std::path::Path) {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        if !pasteboard.setString_forType(&NSString::from_str(&path.to_string_lossy()), unsafe {
+            NSPasteboardTypeString
+        }) {
+            self.show_error(
+                "Couldn’t copy the path",
+                "The clipboard is unavailable. Please try again.",
+            );
+        }
     }
 
     fn open_path(&self, path: PathBuf) {
