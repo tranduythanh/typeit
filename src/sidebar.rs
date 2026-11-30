@@ -26,8 +26,9 @@ define_class!(
         fn key_down(&self, event: &NSEvent) {
             let key = event.charactersIgnoringModifiers().map(|s| s.to_string());
             if matches!(key.as_deref(), Some("\r" | "\u{3}")) {
-                // This table's target is the delegate implementing openSidebarItem:.
-                unsafe { self.sendAction_to(Some(objc2::sel!(openSidebarItem:)), self.target().as_deref()); }
+                unsafe { self.sendAction_to(self.doubleAction(), self.target().as_deref()); }
+            } else if key.as_deref() == Some("\u{1b}") && self.target().is_some_and(|t| unsafe { msg_send![&*t, respondsToSelector: objc2::sel!(cancelOperation:)] }) {
+                unsafe { self.sendAction_to(Some(objc2::sel!(cancelOperation:)), self.target().as_deref()); }
             } else {
                 unsafe { let _: () = msg_send![super(self), keyDown: event]; }
             }

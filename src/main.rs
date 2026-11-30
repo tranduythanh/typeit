@@ -13,6 +13,7 @@ use std::{
 
 mod document;
 mod paths;
+mod quick_open;
 mod sidebar;
 mod storage;
 mod sync;
@@ -240,6 +241,30 @@ define_class!(
             self.open_path(path);
         }
 
+        #[unsafe(method(findInDocument:))]
+        fn find_in_document(&self, sender: &NSMenuItem) {
+            self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+            unsafe { self.ui().editor.performFindPanelAction(Some(sender)); }
+        }
+
+        #[unsafe(method(quickOpen:))]
+        fn quick_open(&self, _: Option<&AnyObject>) {
+            if self.ivars().sidebar_folder.borrow().is_none() && self.current_file().is_none() {
+                self.choose_folder(sel!(chooseFolder:), None);
+            }
+            let root = self.ivars().sidebar_folder.borrow().clone()
+                .or_else(|| self.current_file().and_then(|p| p.parent().map(|p| p.to_owned())));
+            if let Some(root) = root {
+                match quick_open::choose(self.mtm(), &root, self.ivars().dark_mode.get()) {
+                    Ok(Some(path)) => { self.open_path(path); self.change_sidebar_folder(root, false); self.highlight_sidebar_file(); }
+                    Ok(None) => {}
+                    Err(error) => self.show_error("Couldn’t search this folder", &error.to_string()),
+                }
+                self.ui().window.makeKeyAndOrderFront(None);
+                self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+            }
+        }
+
         #[unsafe(method(saveDocument:))]
         fn save_document(&self, _: Option<&AnyObject>) { self.save(false); }
 
@@ -357,6 +382,8 @@ impl Delegate {
         editor.setRichText(false);
         editor.setImportsGraphics(false);
         editor.setAllowsUndo(true);
+        editor.setUsesFindBar(true);
+        editor.setIncrementalSearchingEnabled(true);
         editor.setVerticallyResizable(true);
         editor.setHorizontallyResizable(false);
         editor.setMinSize(NSSize::new(0.0, 760.0));
@@ -1193,6 +1220,7 @@ impl Delegate {
                 vec![
                     ("New", sel!(newDocument:), "n", false, true),
                     ("Open…", sel!(openDocument:), "o", false, true),
+                    ("Go to File…", sel!(quickOpen:), "t", false, true),
                     ("Open Folder…", sel!(chooseFolder:), "o", true, true),
                     ("Save", sel!(saveDocument:), "s", false, true),
                     ("Save As…", sel!(saveDocumentAs:), "s", true, true),
@@ -1207,6 +1235,9 @@ impl Delegate {
                     ("Copy", sel!(copy:), "c", false, false),
                     ("Paste", sel!(pasteAsPlainText:), "v", false, false),
                     ("Select All", sel!(selectAll:), "a", false, false),
+                    ("Find…", sel!(findInDocument:), "f", false, true),
+                    ("Find Next", sel!(findInDocument:), "g", false, true),
+                    ("Find Previous", sel!(findInDocument:), "g", true, true),
                 ],
             ),
             (
@@ -1238,6 +1269,15 @@ impl Delegate {
                         &NSString::from_str(key),
                     )
                 };
+                if action == sel!(findInDocument:) {
+                    item.setTag(if key == "f" {
+                        1
+                    } else if shift {
+                        3
+                    } else {
+                        2
+                    });
+                }
                 if target_self {
                     unsafe {
                         item.setTarget(Some(self));

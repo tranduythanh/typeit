@@ -29,6 +29,18 @@ lưu. Tài liệu Untitled chưa lưu chưa có đường dẫn để sao chép.
 
 ## Phím tắt
 
+Cmd+F mở thanh tìm kiếm nội dung ngay trong bài; Cmd+G / Shift+Cmd+G chuyển
+đến kết quả tiếp theo / trước đó. Esc khi ở ô Find (hoặc nút Done) đóng thanh tìm kiếm.
+
+Cmd+T mở **Go to File**: gõ tên hoặc chữ viết tắt để lọc trực tiếp, dùng ↑/↓
+và Enter để mở (hoặc double-click), Esc để đóng. Tìm đệ quy trong folder sidebar,
+kể cả khi sidebar đang ẩn, chỉ lấy `.txt` và `.md` (không phân biệt hoa/thường).
+Nếu chưa có folder thì dùng thư mục chứa file hiện tại hoặc cho chọn folder.
+Hiện tối đa 100 kết quả, kèm đường dẫn tương đối để phân biệt tên trùng nhau.
+Quét nền để cửa sổ vẫn phản hồi; bỏ qua tệp/thư mục ẩn và symlink, báo số mục
+không đọc được. Danh sách được quét mới mỗi lần Cmd+T. Mở file vẫn đi qua hộp
+hỏi lưu thay đổi hiện tại.
+
 | Phím | Thao tác |
 | --- | --- |
 | ⌘N | Trang mới |

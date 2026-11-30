@@ -1,13 +1,13 @@
 [package]
 name = "typeit"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 description = "A quiet, native plain-text editor for macOS"
 
 [dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.3"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSNotification", "NSObject", "NSString", "NSThread", "NSURL", "NSGeometry", "NSUndoManager", "NSData", "NSError", "NSDictionary", "NSTimer", "NSDate", "NSDateFormatter", "NSLocale", "NSUserDefaults", "NSPropertyList", "NSIndexSet", "NSAttributedString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSNotification", "NSObject", "NSString", "NSThread", "NSURL", "NSGeometry", "NSUndoManager", "NSData", "NSError", "NSDictionary", "NSTimer", "NSDate", "NSDateFormatter", "NSLocale", "NSUserDefaults", "NSPropertyList", "NSIndexSet", "NSAttributedString", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibilityProtocols", "NSButton", "NSImage", "NSBox", "NSTableView", "NSTableColumn", "NSTableHeaderView", "NSTextFieldCell", "NSActionCell", "NSUserInterfaceItemIdentification", "NSScroller", "NSAppearance", "NSDocument", "NSDocumentController", "NSWindowController", "NSTitlebarAccessoryViewController", "NSViewController", "NSLayoutConstraint", "NSApplication", "NSAlert", "NSColor", "NSControl", "NSCell", "NSEvent", "NSFont", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScrollView", "NSClipView", "NSText", "NSTextContainer", "NSTextField", "NSTextView", "NSTextStorage", "NSLayoutManager", "NSTextInputClient", "NSAttributedString", "NSView", "NSWindow", "NSWorkspace", "NSPasteboard"] }
 
 [profile.release]
