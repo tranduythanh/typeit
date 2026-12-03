@@ -39,7 +39,15 @@ fn paragraphs(text: &str) -> Vec<(NSRange, bool)> {
     runs
 }
 
+pub fn markdown_style() -> Retained<NSMutableParagraphStyle> {
+    style(22.0, 0.0)
+}
+
 pub fn apply(editor: &NSTextView) {
+    apply_for_mode(editor, false);
+}
+
+pub fn apply_for_mode(editor: &NSTextView, markdown: bool) {
     // Leave an input method's uncommitted composition untouched.
     if editor.hasMarkedText() {
         return;
@@ -52,6 +60,16 @@ pub fn apply(editor: &NSTextView) {
     let Some(storage) = (unsafe { editor.textStorage() }) else {
         return;
     };
+    if markdown {
+        unsafe {
+            storage.addAttribute_value_range(
+                NSParagraphStyleAttributeName,
+                &markdown_style(),
+                NSRange::new(0, storage.length()),
+            );
+        }
+        return;
+    }
     let runs = paragraphs(&editor.string().to_string());
     let normal = default_style();
     let tight = style(26.0, 0.0);

@@ -10,6 +10,7 @@ cp "$CARGO_TARGET_DIR/release/typeit" "$app/Contents/MacOS/typeit.new"
 # Replace the inode so an already-running editor keeps its executable intact.
 mv "$app/Contents/MacOS/typeit.new" "$app/Contents/MacOS/typeit"
 cp scripts/Info.plist "$app/Contents/Info.plist"
+rsync -a --delete preview/ "$app/Contents/Resources/preview/"
 icons="$(mktemp -d)/typeit.iconset"
 mkdir -p "$icons"
 trap 'rm -rf "$(dirname "$icons")"' EXIT

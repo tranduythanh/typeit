@@ -1,8 +1,8 @@
 # typeit
 
-Ứng dụng viết văn bản thuần bằng Rust + AppKit, dành cho macOS. Có Light/Dark,
+Ứng dụng viết Text và Markdown bằng Rust + AppKit/WebKit, dành cho macOS. Có Light/Dark,
 font Helvetica Neue 16 pt, cột chữ rộng tối đa khoảng 700 pt và bộ đếm từ ở góc
-trên bên phải, cùng thanh tiêu đề tài liệu. Không phân tích hay hiển thị Markdown.
+trên bên phải, cùng thanh tiêu đề tài liệu. Markdown có mã nguồn và preview toán cạnh nhau.
 
 ## Chạy
 
@@ -54,7 +54,58 @@ hỏi lưu thay đổi hiện tại.
 | ⇧⌘O | Chọn thư mục cho sidebar |
 
 Menu File và Edit chứa các thao tác tương ứng. Dán văn bản luôn bỏ định dạng.
-Mở tệp qua ⌘O; phiên bản này chưa đăng ký thành ứng dụng mặc định cho `.txt`.
+Mở tệp qua ⌘O hoặc Finder. Ứng dụng khai báo khả năng edit `.md`, `.markdown`, `.txt` và `.text`.
+
+## Text / Markdown và toán
+
+Chọn **Text** hoặc **Markdown** ngay trên thanh tiêu đề, hoặc **View → Text Mode / Markdown Mode**.
+Phím **⇧⌘M** bật Markdown. `.md`/`.markdown` tự vào Markdown khi mở; `.txt` vào Text.
+Mode đang dùng được lưu cùng session để lần sau khôi phục, kể cả Untitled hoặc khi cố ý xem `.md` ở Text.
+Chuyển mode không sửa ký tự, không thêm định dạng vào file và không đánh dấu Edited.
+File vẫn là văn bản UTF-8; Save As của bản nháp Markdown gợi ý `Untitled.md`.
+
+Markdown gồm **hai vùng trong cùng cửa sổ**: mã nguồn Menlo 14 pt, dòng 22 pt bên trái;
+preview Helvetica Neue 16 pt bên phải. Kéo vạch giữa để đổi độ rộng; hai vùng cuộn độc lập.
+Text giữ font/spacing Typora hiện có. Preview cập nhật sau khoảng 250 ms nghỉ gõ, theo Light/Dark.
+Hỗ trợ heading, bảng, danh sách, blockquote, link và fenced code.
+
+Toán dùng **MathJax 4.1.3** với thư viện/font đóng gói trong app, chạy offline:
+
+- Inline `$...$` hoặc `\(...\)`; block `$$...$$` hoặc `\[...\]`.
+- `equation`, `align`, `align*`, `aligned`, `cases`, `matrix`, `pmatrix`, `bmatrix`, `array`;
+  phân số, tích phân, ma trận lồng nhau; gói AMS, mathtools và physics.
+- `\label{...}`, `\ref{...}`, `\eqref{...}`, `\tag{...}`, `\notag`/`\nonumber`.
+  Đánh số theo AMS: dùng `equation`/`align` để tự có số; block `$$...$$` thường không tự có số.
+  Tham chiếu trong đoạn văn và cả tham chiếu tới phương trình phía sau đều được xử lý.
+- `\newcommand` trong math block; macro, nhãn và số được reset mỗi lần render, không rò từ file trước.
+- Backtick/code fence giữ nguyên chữ, không render toán trong code.
+
+Ví dụ (xem thêm `examples/fixtures/math.md`):
+
+```markdown
+Xem phương trình \eqref{eq:matrix}.
+
+$$
+\begin{equation}\label{eq:matrix}
+A = \begin{pmatrix}a & b \\ c & d\end{pmatrix}
+\end{equation}
+$$
+```
+
+Đây là Markdown + toán LaTeX của MathJax, không biên dịch tài liệu `.tex` đầy đủ:
+không hỗ trợ `\documentclass`, `\usepackage` tùy ý, bibliography hay tham chiếu section/figure theo LaTeX.
+`\label`/`\ref` ở đây dành cho phương trình. Lỗi cú pháp toán hiện ngay trong preview.
+Raw HTML không chạy; ảnh hiện mô tả thay vì tự đọc file/tải mạng. Link http/https chỉ mở trình duyệt
+khi người dùng bấm. Preview không có quyền đọc thư mục tài liệu, chỉ thư mục renderer trong app.
+
+## Đặt làm trình edit Markdown mặc định
+
+Sau `make install`, chọn một file `.md` trong Finder, bấm **⌘I (Get Info)** →
+**Open with → typeit → Change All… → Continue**. Nếu chưa thấy app, chọn Other… rồi
+`/Applications/typeit.app`. Lặp lại với `.markdown` nếu dùng đuôi đó. Lựa chọn này do bạn thực hiện;
+`make install` chỉ đăng ký app với Launch Services, không đổi mặc định của máy.
+Nhấp đúp file từ Finder mở đúng file trong editor và đi qua hộp hỏi lưu bản nháp hiện tại.
+Ứng dụng hiện giữ một tài liệu đang edit; nếu mở nhiều file cùng lúc sẽ báo và mở file đầu tiên.
 
 ## Giao diện
 
@@ -83,8 +134,7 @@ có thay đổi chưa lưu, app hỏi Save / Cancel / Don’t Save trước khi 
 Cancel giữ nguyên tài liệu. Chọn thư mục chỉ thay đổi danh sách duyệt file.
 
 Danh sách hiển thị thư mục, tệp `.txt`, `.text`, `.md`, `.markdown` và tệp không
-có phần mở rộng; bỏ qua mục ẩn. File Markdown vẫn được đọc dưới dạng text
-thuần. App nhớ thư mục và trạng thái mở/đóng sidebar cho lần chạy sau.
+có phần mở rộng; bỏ qua mục ẩn. File Markdown mở trong mode Markdown; có thể chuyển về Text từ thanh trên. App nhớ thư mục và trạng thái mở/đóng sidebar cho lần chạy sau.
 Mở file hoặc Save As sẽ chuyển sang thư mục chứa file đó. Danh sách đang
 hiện được kiểm tra khoảng mỗi 2 giây để cập nhật file mới/xóa/đổi tên. Bản
 này duyệt từng thư mục, chưa có cây thư mục mở nhiều nhánh, tìm kiếm hoặc Outline.
@@ -94,7 +144,7 @@ này duyệt từng thư mục, chưa có cây thư mục mở nhiều nhánh, t
 Mỗi cụm phân cách bằng khoảng trắng, có ít nhất một chữ hoặc số, được tính là
 một từ. `don't` và `well-being` mỗi cụm là một từ; dấu câu đứng riêng không tính.
 Với tiếng Việt, đây là đếm theo khoảng trắng (ví dụ “Việt Nam” = 2), không phải
-tách từ theo ngữ nghĩa. Ký hiệu Markdown không tạo định dạng.
+tách từ theo ngữ nghĩa. Bộ đếm tính trên mã nguồn; ký hiệu Markdown chỉ tạo định dạng ở preview.
 
 Khi bôi đen văn bản, bộ đếm trên thanh tiêu đề tự chuyển sang số từ trong vùng
 được chọn. Bỏ chọn để trở lại số từ của toàn bộ tài liệu. Chọn riêng dấu câu

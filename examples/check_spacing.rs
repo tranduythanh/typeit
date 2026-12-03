@@ -101,6 +101,31 @@ fn main() {
     editor.unmarkText();
     typography::apply(&editor);
     assert_eq!(editor.string().to_string(), composing);
+    editor.setString(ns_string!("A\nB\n\nC"));
+    editor.setFont(Some(
+        &NSFont::fontWithName_size(ns_string!("Menlo"), 14.0).unwrap(),
+    ));
+    editor.setDefaultParagraphStyle(Some(&typography::markdown_style()));
+    typography::apply_for_mode(&editor, true);
+    let layout = unsafe { editor.layoutManager().unwrap() };
+    let container = unsafe { editor.textContainer().unwrap() };
+    layout.ensureLayoutForTextContainer(&container);
+    let ys = [0, 2, 4, 5].map(|i| unsafe {
+        layout
+            .lineFragmentRectForGlyphAtIndex_effectiveRange(
+                layout.glyphIndexForCharacterAtIndex(i),
+                std::ptr::null_mut(),
+            )
+            .origin
+            .y
+    });
+    for pair in ys.windows(2) {
+        assert!(
+            (pair[1] - pair[0] - 22.0).abs() < 0.1,
+            "Markdown source uses compact 22pt lines: {ys:?}"
+        );
+    }
+    assert_eq!(editor.string().to_string(), "A\nB\n\nC");
     println!(
         "TextKit: 26pt within paragraphs, 50pt across paragraphs, blank lines counted once; UTF-8 unchanged."
     );

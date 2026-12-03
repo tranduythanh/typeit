@@ -17,3 +17,6 @@
 /session*.plist
 /conflicts/
 *.log
+
+# Optional preview dependency refresh
+node_modules/

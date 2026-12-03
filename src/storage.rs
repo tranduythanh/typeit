@@ -1,4 +1,4 @@
-use crate::sync::Contents;
+use crate::{mode::Mode, sync::Contents};
 use objc2_foundation::{
     NSData, NSDictionary, NSPropertyListFormat, NSPropertyListReadOptions,
     NSPropertyListSerialization, NSString, ns_string,
@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
+    pub mode: Option<Mode>,
     pub path: Option<PathBuf>,
     pub contents: Contents,
 }
@@ -26,6 +27,10 @@ pub fn save_session(path: &Path, session: &Session) -> io::Result<()> {
         NSString::from_str("1"),
         NSString::from_str(&session.contents.text),
     ];
+    if let Some(mode) = session.mode {
+        keys.push(ns_string!("mode"));
+        values.push(NSString::from_str(mode.name()));
+    }
     if let Some(file) = &session.path {
         keys.push(ns_string!("path"));
         values.push(NSString::from_str(&file.to_string_lossy()));
@@ -88,7 +93,11 @@ pub fn load_session(path: &Path) -> io::Result<Session> {
     {
         return Err(invalid());
     }
+    let mode = string(ns_string!("mode"))?
+        .map(|s| Mode::parse(&s).ok_or_else(invalid))
+        .transpose()?;
     Ok(Session {
+        mode,
         path,
         contents: Contents { text, baseline },
     })
@@ -166,6 +175,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("session.plist");
         let mut session = Session {
+            mode: Some(Mode::Markdown),
             path: Some(dir.join("Việt Nam.txt")),
             contents: Contents {
                 text: "draft 🙂\n".into(),
@@ -196,6 +206,10 @@ mod tests {
         session.contents.text.clear();
         save_session(&path, &session).unwrap();
         assert!(load_session(&path).unwrap().contents.has_changes());
+        // Older sessions have no mode; loading them must still preserve their text.
+        session.mode = None;
+        save_session(&path, &session).unwrap();
+        assert_eq!(load_session(&path).unwrap().mode, None);
         session = Session::default();
         save_session(&path, &session).unwrap();
         assert_eq!(load_session(&path).unwrap(), session);
@@ -213,6 +227,7 @@ mod tests {
         let path = dir.join("session.plist");
         for data in [
             b"truncated plist".as_slice(),
+            b"<plist version=\"1.0\"><dict><key>version</key><string>1</string><key>text</key><string>draft</string><key>mode</key><string>Unknown</string></dict></plist>",
             b"<plist version=\"1.0\"><dict><key>version</key><string>1</string><key>text</key><integer>42</integer></dict></plist>",
             b"<plist version=\"1.0\"><dict><key>version</key><string>1</string><key>text</key><string>draft</string><key>path</key><string>/tmp/test.txt</string></dict></plist>",
         ] {

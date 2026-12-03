@@ -12,7 +12,9 @@ use std::{
 };
 
 mod document;
+mod mode;
 mod paths;
+mod preview;
 mod quick_open;
 mod sidebar;
 mod storage;
@@ -20,6 +22,11 @@ mod sync;
 mod typography;
 mod window;
 use document::TextDocument;
+use mode::Mode;
+use objc2_web_kit::{
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationType, WKWebView,
+};
 use sync::Change;
 
 // A word is a whitespace-separated token containing at least one letter or number.
@@ -52,6 +59,9 @@ struct Ui {
     sidebar: sidebar::Ui,
     menu_button: Retained<NSButton>,
     sidebar_button: Retained<NSButton>,
+    mode_button: Retained<NSPopUpButton>,
+    split: Retained<NSSplitView>,
+    preview: preview::Ui,
 }
 
 #[derive(Default)]
@@ -69,6 +79,11 @@ struct State {
     sidebar_visible: Cell<bool>,
     sidebar_folder: RefCell<Option<PathBuf>>,
     sidebar_entries: RefCell<Vec<sidebar::Entry>>,
+    mode: Cell<Mode>,
+    mode_path: RefCell<Option<PathBuf>>,
+    styled_mode: Cell<Option<Mode>>,
+    preview_timer: RefCell<Option<Retained<NSTimer>>>,
+    pending_open: RefCell<Vec<PathBuf>>,
 }
 
 define_class!(
@@ -85,6 +100,8 @@ define_class!(
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             let enabled = !matches!(item.action(), Some(action) if action == sel!(showFileInFinder:) || action == sel!(pathToClipboard:) || action == sel!(relativePathToClipboard:)) || self.current_file().is_some();
             let checked = match item.action() {
+                Some(action) if action == sel!(textMode:) => Some(self.ivars().mode.get() == Mode::Text),
+                Some(action) if action == sel!(markdownMode:) => Some(self.ivars().mode.get() == Mode::Markdown),
                 Some(action) if action == sel!(toggleDarkMode:) => Some(self.ivars().dark_mode.get()),
                 Some(action) if action == sel!(toggleSidebar:) => Some(self.ivars().sidebar_visible.get()),
                 _ => None,
@@ -110,9 +127,20 @@ define_class!(
     }
 
     unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls {
+                if url.isFileURL() && let Some(path) = url.path() {
+                    self.ivars().pending_open.borrow_mut().push(PathBuf::from(path.to_string()));
+                }
+            }
+            if self.ivars().ui.get().is_some() { self.open_pending_files(); }
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _: &NSNotification) {
             self.build_ui();
+            self.open_pending_files();
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -121,6 +149,7 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _: &NSNotification) {
             if let Some(timer) = self.ivars().timer.get() { timer.invalidate(); }
+            if let Some(timer) = self.ivars().preview_timer.borrow_mut().take() { timer.invalidate(); }
         }
 
         #[unsafe(method(applicationShouldTerminate:))]
@@ -170,7 +199,39 @@ define_class!(
         }
     }
 
+    unsafe impl WKNavigationDelegate for Delegate {
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn preview_loaded(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+            if let Some(ui) = self.ivars().ui.get() { ui.preview.loaded(); self.update_preview(); }
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn preview_navigation(&self, _: &WKWebView, action: &WKNavigationAction, decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            let url = unsafe { action.request() }.URL();
+            let local = url.as_ref().and_then(|u| u.path()).is_some_and(|p| self.ivars().ui.get().is_some_and(|ui| ui.preview.page.as_ref() == Some(&PathBuf::from(p.to_string()))));
+            if let Some(url) = url.as_ref() {
+                let scheme = url.scheme().map(|s| s.to_string());
+                if unsafe { action.navigationType() } == WKNavigationType::LinkActivated && matches!(scheme.as_deref(), Some("http" | "https")) {
+                    NSWorkspace::sharedWorkspace().openURL(url);
+                }
+            }
+            decision.call((if local { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+        }
+    }
+
     impl Delegate {
+        #[unsafe(method(textMode:))]
+        fn text_mode(&self, _: Option<&AnyObject>) { self.set_mode(Mode::Text); self.recover(); }
+        #[unsafe(method(markdownMode:))]
+        fn markdown_mode(&self, _: Option<&AnyObject>) { self.set_mode(Mode::Markdown); self.recover(); }
+        #[unsafe(method(selectMode:))]
+        fn select_mode(&self, button: &NSPopUpButton) {
+            self.set_mode(if button.indexOfSelectedItem() == 1 { Mode::Markdown } else { Mode::Text });
+            self.recover();
+        }
+        #[unsafe(method(renderPreview:))]
+        fn render_preview(&self, _: &NSTimer) { self.ivars().preview_timer.borrow_mut().take(); self.update_preview(); }
+
         #[unsafe(method(showFileInFinder:))]
         fn show_file_in_finder(&self, _: Option<&AnyObject>) {
             if let Some(url) = self.ui().document.fileURL() {
@@ -408,7 +469,12 @@ impl Delegate {
         editor.setDelegate(Some(ProtocolObject::from_ref(self)));
         editor.setAccessibilityLabel(Some(ns_string!("typeit text editor")));
         scroll.setDocumentView(Some(&editor));
-        content.addSubview(&scroll);
+        let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), content.bounds());
+        split.setVertical(true);
+        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        split.addSubview(&scroll);
+        content.addSubview(&split);
+        let preview = preview::Ui::new(mtm, Some(ProtocolObject::from_ref(self)));
         let sidebar = sidebar::Ui::new(mtm, self, ProtocolObject::from_ref(self));
         content.addSubview(&sidebar.panel);
 
@@ -429,7 +495,7 @@ impl Delegate {
         )));
         let menu_button =
             sidebar::icon_button(mtm, self, "Menu", "line.3.horizontal", sel!(showQuickMenu:));
-        menu_button.setFrame(rect(254.0, 0.0, 28.0, 24.0));
+        menu_button.setFrame(rect(354.0, 0.0, 28.0, 24.0));
         let sidebar_button = sidebar::icon_button(
             mtm,
             self,
@@ -437,8 +503,23 @@ impl Delegate {
             "sidebar.left",
             sel!(toggleSidebar:),
         );
-        sidebar_button.setFrame(rect(286.0, 0.0, 28.0, 24.0));
-        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 330.0, 24.0));
+        sidebar_button.setFrame(rect(386.0, 0.0, 28.0, 24.0));
+        let mode_button = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(mtm),
+            rect(250.0, 0.0, 98.0, 24.0),
+            false,
+        );
+        mode_button.addItemWithTitle(ns_string!("Text"));
+        mode_button.addItemWithTitle(ns_string!("Markdown"));
+        mode_button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        mode_button.setBordered(false);
+        mode_button.setAccessibilityLabel(Some(ns_string!("Document mode")));
+        unsafe {
+            mode_button.setTarget(Some(self));
+            mode_button.setAction(Some(sel!(selectMode:)));
+        }
+        let status = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 430.0, 24.0));
+        status.addSubview(&mode_button);
         status.addSubview(&menu_button);
         status.addSubview(&sidebar_button);
         status.addSubview(&saved_status);
@@ -466,9 +547,13 @@ impl Delegate {
                 sidebar,
                 menu_button,
                 sidebar_button,
+                mode_button,
+                split,
+                preview,
             })
             .ok()
             .expect("UI initialized once");
+        self.ui().preview.load();
         self.apply_theme();
         self.layout();
         // A timer also catches editors that replace a file by renaming a temporary file.
@@ -536,6 +621,7 @@ impl Delegate {
         ui.sidebar_button.setContentTintColor(Some(&color(muted)));
         ui.sidebar.apply_theme(dark);
         self.refresh_saved_status();
+        self.update_preview();
     }
 
     fn layout(&self) {
@@ -551,17 +637,113 @@ impl Delegate {
         let offset = if visible { sidebar::WIDTH } else { 0.0 };
         ui.sidebar.panel.setHidden(!visible);
         ui.sidebar.layout(bounds.size.height);
-        ui.scroll.setFrame(rect(
+        ui.split.setFrame(rect(
             offset,
             0.0,
             (bounds.size.width - offset).max(0.0),
             bounds.size.height,
         ));
+        ui.split.adjustSubviews();
         let width = ui.scroll.contentSize().width;
-        ui.editor
-            .setTextContainerInset(NSSize::new(((width - 700.0) / 2.0).max(28.0), 48.0));
+        ui.editor.setTextContainerInset(NSSize::new(
+            if self.ivars().mode.get() == Mode::Markdown {
+                24.0
+            } else {
+                ((width - 700.0) / 2.0).max(28.0)
+            },
+            48.0,
+        ));
         ui.editor
             .setMinSize(NSSize::new(0.0, ui.scroll.contentSize().height));
+    }
+
+    fn open_pending_files(&self) {
+        let paths = std::mem::take(&mut *self.ivars().pending_open.borrow_mut());
+        if paths.len() > 1 {
+            self.show_error("One document at a time", "typeit will open the first selected file. Use Open or Go to File to switch documents.");
+        }
+        if let Some(path) = paths.into_iter().next() {
+            self.open_path(path);
+            self.ui().window.makeKeyAndOrderFront(None);
+        }
+    }
+
+    fn set_mode(&self, mode: Mode) {
+        self.ivars().mode.set(mode);
+        *self.ivars().mode_path.borrow_mut() = self.current_file();
+        self.ui()
+            .mode_button
+            .selectItemAtIndex(if mode == Mode::Markdown { 1 } else { 0 });
+        let web = &self.ui().preview.web;
+        if mode == Mode::Markdown {
+            if unsafe { web.superview() }.is_none() {
+                self.ui().split.addSubview(web);
+                self.ui().split.adjustSubviews();
+                self.ui()
+                    .split
+                    .setPosition_ofDividerAtIndex(self.ui().split.bounds().size.width / 2.0, 0);
+            }
+        } else {
+            web.removeFromSuperview();
+        }
+        self.apply_editor_mode();
+        self.layout();
+        self.update_preview();
+        self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+    }
+
+    fn apply_editor_mode(&self) {
+        let editor = &self.ui().editor;
+        let mode = self.ivars().mode.get();
+        if !editor.hasMarkedText() && self.ivars().styled_mode.get() != Some(mode) {
+            let (name, size) = if mode == Mode::Markdown {
+                ("Menlo", 14.0)
+            } else {
+                ("Helvetica Neue", 16.0)
+            };
+            let font = NSFont::fontWithName_size(&NSString::from_str(name), size)
+                .unwrap_or_else(|| NSFont::systemFontOfSize(size));
+            editor.setFont(Some(&font));
+            let style = if mode == Mode::Markdown {
+                typography::markdown_style()
+            } else {
+                typography::default_style()
+            };
+            editor.setDefaultParagraphStyle(Some(&style));
+            self.ivars().styled_mode.set(Some(mode));
+        }
+        if mode == Mode::Markdown {
+            typography::apply_for_mode(editor, true);
+        } else {
+            typography::apply(editor);
+        }
+    }
+
+    fn schedule_preview(&self) {
+        if let Some(timer) = self.ivars().preview_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+        if self.ivars().mode.get() != Mode::Markdown {
+            return;
+        }
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                0.25,
+                self,
+                sel!(renderPreview:),
+                None,
+                false,
+            )
+        };
+        *self.ivars().preview_timer.borrow_mut() = Some(timer);
+    }
+
+    fn update_preview(&self) {
+        if self.ivars().mode.get() == Mode::Markdown {
+            self.ui()
+                .preview
+                .update(self.text(), self.ivars().dark_mode.get());
+        }
     }
 
     fn prepare_path_menu(&self, menu: &NSMenu) -> bool {
@@ -930,7 +1112,15 @@ impl Delegate {
     }
 
     fn refresh(&self) {
-        typography::apply(&self.ui().editor);
+        let path = self.current_file();
+        if *self.ivars().mode_path.borrow() != path {
+            let old = Mode::for_path(self.ivars().mode_path.borrow().as_deref());
+            if old != Mode::for_path(path.as_deref()) {
+                self.set_mode(Mode::for_path(path.as_deref()));
+            }
+            *self.ivars().mode_path.borrow_mut() = path;
+        }
+        self.apply_editor_mode();
         self.refresh_counter();
         self.ui().document.set_text(self.text());
         self.refresh_saved_status();
@@ -938,6 +1128,7 @@ impl Delegate {
             .controller
             .synchronizeWindowTitleWithDocumentName();
         self.highlight_sidebar_file();
+        self.schedule_preview();
     }
 
     fn refresh_saved_status(&self) {
@@ -990,6 +1181,7 @@ impl Delegate {
             .as_ref()
             .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
         self.ui().document.setFileURL(url.as_deref());
+        self.set_mode(Mode::for_path(path.as_deref()));
         self.ui()
             .document
             .set_baseline(path.as_ref().map(|_| text.to_owned()));
@@ -1043,6 +1235,7 @@ impl Delegate {
                 })
                 .unwrap_or_default();
             storage::Session {
+                mode: None,
                 path: None,
                 contents: sync::Contents {
                     text,
@@ -1056,6 +1249,11 @@ impl Delegate {
             .as_ref()
             .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
         ui.document.setFileURL(url.as_deref());
+        self.set_mode(
+            session
+                .mode
+                .unwrap_or_else(|| Mode::for_path(session.path.as_deref())),
+        );
         ui.document.set_baseline(session.contents.baseline.clone());
         ui.editor
             .setString(&NSString::from_str(&session.contents.text));
@@ -1072,6 +1270,7 @@ impl Delegate {
             return;
         }
         let session = storage::Session {
+            mode: Some(self.ivars().mode.get()),
             path: self
                 .ui()
                 .document
@@ -1124,7 +1323,13 @@ impl Delegate {
                     .as_ref()
                     .and_then(|p| p.file_name())
                     .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Untitled.txt".into()),
+                    .unwrap_or_else(|| {
+                        if self.ivars().mode.get() == Mode::Markdown {
+                            "Untitled.md".into()
+                        } else {
+                            "Untitled.txt".into()
+                        }
+                    }),
             ));
             if panel.runModal() != NSModalResponseOK {
                 return false;
@@ -1243,6 +1448,8 @@ impl Delegate {
             (
                 "View",
                 vec![
+                    ("Text Mode", sel!(textMode:), "", false, true),
+                    ("Markdown Mode", sel!(markdownMode:), "m", true, true),
                     ("Toggle Sidebar", sel!(toggleSidebar:), "b", true, true),
                     ("Dark Mode", sel!(toggleDarkMode:), "l", true, true),
                     (

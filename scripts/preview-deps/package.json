@@ -1,0 +1,11 @@
+{
+  "name": "typeit-preview-assets",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "mathjax": "4.1.3",
+    "@mathjax/mathjax-newcm-font": "4.1.3",
+    "markdown-it": "15.0.3",
+    "markdown-it-texmath": "1.0.0"
+  }
+}

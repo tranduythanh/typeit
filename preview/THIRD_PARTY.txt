@@ -1,0 +1,11 @@
+typeit Markdown preview (all assets bundled; no CDN at runtime)
+
+markdown-it 15.0.3 — MIT — https://github.com/markdown-it/markdown-it
+markdown-it-texmath 1.0.0 — MIT — https://github.com/goessner/markdown-it-texmath
+MathJax 4.1.3 — Apache-2.0 — https://github.com/mathjax/MathJax
+MathJax New Computer Modern font 4.1.3 — Apache-2.0 — https://github.com/mathjax/MathJax-fonts
+
+Licenses are retained alongside the vendor assets. No third-party files modified.
+Pinned npm dependencies: scripts/preview-deps/package-lock.json.
+Refresh assets: python3 scripts/vendor_preview.py (uses a system temporary directory).
+Asset hashes: preview/vendor.sha256.json.
