@@ -65,7 +65,14 @@ Chuyển mode không sửa ký tự, không thêm định dạng vào file và k
 File vẫn là văn bản UTF-8; Save As của bản nháp Markdown gợi ý `Untitled.md`.
 
 Markdown gồm **hai vùng trong cùng cửa sổ**: mã nguồn Menlo 14 pt, dòng 22 pt bên trái;
-preview Helvetica Neue 16 pt bên phải. Kéo vạch giữa để đổi độ rộng; hai vùng cuộn độc lập.
+preview Helvetica Neue 16 pt bên phải. Kéo vạch giữa để đổi độ rộng.
+Cuộn bên nào thì bên còn lại tự đi tới đoạn/khối Markdown tương ứng, kể cả khi chiều cao
+heading, code và công thức khác nhau. Bấm vào mã nguồn sẽ đánh dấu nhẹ khối tương ứng ở preview;
+bấm preview sẽ đánh dấu nguồn và đặt con trỏ tại đầu khối để gõ sửa ngay. Hiệu ứng tự tắt sau
+khoảng 0,9 giây, không sửa file hoặc thêm vào Undo. Bôi đen nội dung preview để copy vẫn giữ
+được vùng chọn. Tham chiếu phương trình nội bộ đưa cả hai vùng tới công thức đích.
+Đồng bộ theo dòng/khối Markdown, không ánh xạ từng ký tự hay từng ô của ma trận; nội dung
+trong code/math được coi là một khối. Có chặn sự kiện cuộn phản hồi và bỏ yêu cầu từ bản preview cũ.
 Text giữ font/spacing Typora hiện có. Preview cập nhật sau khoảng 250 ms nghỉ gõ, theo Light/Dark.
 Hỗ trợ heading, bảng, danh sách, blockquote, link và fenced code.
 

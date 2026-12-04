@@ -17,15 +17,32 @@ md.use(texmath, {
 // Raw HTML is disabled; images cannot fetch remote tracking URLs or arbitrary files.
 md.renderer.rules.image = (tokens, i) => `<span class="image-placeholder">[Image: ${md.utils.escapeHtml(tokens[i].content)}]</span>`;
 
+// Markdown-it line ranges survive formatting and MathJax's DOM replacements.
+md.core.ruler.after('block', 'typeit_source_map', state => {
+  for (const token of state.tokens) {
+    if (token.map && token.block && token.nesting !== -1) {
+      token.attrSet('data-source-start', String(token.map[0]));
+      token.attrSet('data-source-end', String(token.map[1]));
+    }
+  }
+});
+for (const name of ['math_block', 'code_block', 'fence']) {
+  const render = md.renderer.rules[name];
+  if (render) md.renderer.rules[name] = (tokens, i, ...args) => {
+    const html = render(tokens, i, ...args), range = tokens[i].map;
+    return range ? `<div data-source-start="${range[0]}" data-source-end="${range[1]}">${html}</div>` : html;
+  };
+}
+
 const article = document.getElementById('article');
 const status = document.getElementById('status');
 let pending = null;
 let rendering = false;
 let revision = 0;
 
-window.typeitRender = function(source, dark) {
+window.typeitRender = function(source, dark, sourceVersion) {
   document.documentElement.classList.toggle('dark', dark);
-  pending = {source, revision:++revision};
+  pending = {source, version:sourceVersion, revision:++revision};
   if (!rendering) void renderPending();
   return null;
 };
@@ -54,7 +71,7 @@ async function renderPending() {
       document.body.dataset.renderState = 'ready';
       document.body.dataset.renderRevision = String(update.revision);
       document.body.dataset.mathErrors = String(errors);
-      scrollTo(0, fraction * Math.max(0, document.documentElement.scrollHeight - innerHeight));
+      window.TypeitSync.ready(update.version, update.source.split(/\r\n|\r|\n/).length, fraction);
     }
   } catch (error) {
     status.textContent = `Preview error: ${error.message || error}`;
@@ -64,14 +81,3 @@ async function renderPending() {
     if (pending) void renderPending();
   }
 }
-
-// Handle equation references without navigating away from this local preview page.
-article.addEventListener('click', event => {
-  const link = event.target.closest('a');
-  if (!link) return;
-  const url = new URL(link.getAttribute('href'), location.href);
-  if (url.href.split('#')[0] === location.href.split('#')[0] && url.hash) {
-    event.preventDefault();
-    document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView({block:'center'});
-  }
-});

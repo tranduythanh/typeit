@@ -19,3 +19,7 @@ section:has(eqn), mjx-container[display="true"] { overflow-x:auto; overflow-y:hi
 eqn { display:block; } eq { display:inline; }
 mjx-container { max-width:100%; } mjx-container svg { overflow:visible; }
 .image-placeholder { color:var(--muted); font-style:italic; }
+
+@keyframes source-link { from { background:rgba(62,112,160,.2); box-shadow:-3px 0 var(--accent); } to { background:transparent; box-shadow:-3px 0 transparent; } }
+.source-linked { animation:source-link .9s ease-out; border-radius:3px; }
+@media (prefers-reduced-motion:reduce) { .source-linked { animation:none; background:rgba(62,112,160,.2); box-shadow:-3px 0 var(--accent); } }

@@ -3,8 +3,9 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSCopying, NSIndexSet, NSNotification, NSObject, NSObjectProtocol,
-    NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer, NSURL, NSUserDefaults, ns_string,
+    MainThreadMarker, NSArray, NSCopying, NSIndexSet, NSNotification, NSNotificationCenter,
+    NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer, NSURL,
+    NSUserDefaults, ns_string,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -12,10 +13,12 @@ use std::{
 };
 
 mod document;
+mod editor;
 mod mode;
 mod paths;
 mod preview;
 mod quick_open;
+mod scroll_sync;
 mod sidebar;
 mod storage;
 mod sync;
@@ -25,7 +28,7 @@ use document::TextDocument;
 use mode::Mode;
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationType, WKWebView,
+    WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
 };
 use sync::Change;
 
@@ -84,6 +87,11 @@ struct State {
     styled_mode: Cell<Option<Mode>>,
     preview_timer: RefCell<Option<Retained<NSTimer>>>,
     pending_open: RefCell<Vec<PathBuf>>,
+    syncing_editor: Cell<bool>,
+    preview_leads: Cell<bool>,
+    last_editor_y: Cell<Option<f64>>,
+    highlight_range: Cell<Option<NSRange>>,
+    highlight_timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
 define_class!(
@@ -150,6 +158,9 @@ define_class!(
         fn will_terminate(&self, _: &NSNotification) {
             if let Some(timer) = self.ivars().timer.get() { timer.invalidate(); }
             if let Some(timer) = self.ivars().preview_timer.borrow_mut().take() { timer.invalidate(); }
+            self.clear_highlight();
+            if let Some(ui) = self.ivars().ui.get() { ui.preview.disconnect(); }
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(self); }
         }
 
         #[unsafe(method(applicationShouldTerminate:))]
@@ -185,6 +196,12 @@ define_class!(
     }
 
     unsafe impl NSTextViewDelegate for Delegate {
+        #[unsafe(method(textView:shouldChangeTextInRange:replacementString:))]
+        fn should_edit(&self, _: &NSTextView, _: NSRange, _: Option<&NSString>) -> bool {
+            self.clear_highlight();
+            true
+        }
+
         #[unsafe(method(textViewDidChangeSelection:))]
         fn selection_changed(&self, _: &NSNotification) {
             self.refresh_counter();
@@ -193,9 +210,21 @@ define_class!(
     unsafe impl NSTextDelegate for Delegate {
         #[unsafe(method(textDidChange:))]
         fn text_changed(&self, _: &NSNotification) {
+            self.ivars().preview_leads.set(false);
             self.refresh();
             self.ui().document.updateChangeCount(NSDocumentChangeType::ChangeDone);
             self.recover();
+        }
+    }
+
+    unsafe impl WKScriptMessageHandler for Delegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn preview_message(&self, _: &WKUserContentController, message: &WKScriptMessage) {
+            if !unsafe { message.frameInfo().isMainFrame() } { return; }
+            let body = unsafe { message.body() };
+            if let Some(text) = body.downcast_ref::<NSString>() && text.length() <= 1024 {
+                self.receive_preview_event(&text.to_string());
+            }
         }
     }
 
@@ -220,6 +249,28 @@ define_class!(
     }
 
     impl Delegate {
+        #[unsafe(method(sourceScrolled:))]
+        fn source_scrolled(&self, _: &NSNotification) {
+            if self.ivars().ui.get().is_none() { return; }
+            let y = self.ui().scroll.contentView().bounds().origin.y;
+            if self.ivars().last_editor_y.get().is_some_and(|old| (old-y).abs()<0.5) { return; }
+            self.ivars().last_editor_y.set(Some(y));
+            if !self.ivars().syncing_editor.get() { self.ivars().preview_leads.set(false); self.sync_preview_to_editor(false); }
+        }
+        #[unsafe(method(editorClicked:))]
+        fn editor_clicked(&self, _: &NSTextView) {
+            if self.ivars().mode.get() != Mode::Markdown || self.ui().editor.hasMarkedText() { return; }
+            self.ivars().preview_leads.set(false);
+            let map = self.ui().preview.source.borrow();
+            let line = map.line_for_offset(self.ui().editor.selectedRange().location);
+            let range = map.range(line, line+1);
+            drop(map);
+            self.flash_source(range);
+            self.ui().preview.sync_to(line as f64, 0, true);
+        }
+        #[unsafe(method(clearSourceHighlight:))]
+        fn clear_source_highlight(&self, _: &NSTimer) { self.clear_highlight(); }
+
         #[unsafe(method(textMode:))]
         fn text_mode(&self, _: Option<&AnyObject>) { self.set_mode(Mode::Text); self.recover(); }
         #[unsafe(method(markdownMode:))]
@@ -438,8 +489,7 @@ impl Delegate {
         scroll.setAutohidesScrollers(true);
         scroll.setScrollerStyle(NSScrollerStyle::Overlay);
 
-        let editor =
-            NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, 1040.0, 760.0));
+        let editor = editor::TypeitEditor::new(mtm, rect(0.0, 0.0, 1040.0, 760.0)).into_super();
         editor.setRichText(false);
         editor.setImportsGraphics(false);
         editor.setAllowsUndo(true);
@@ -474,7 +524,11 @@ impl Delegate {
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
         split.addSubview(&scroll);
         content.addSubview(&split);
-        let preview = preview::Ui::new(mtm, Some(ProtocolObject::from_ref(self)));
+        let preview = preview::Ui::new(
+            mtm,
+            Some(ProtocolObject::from_ref(self)),
+            Some(ProtocolObject::from_ref(self)),
+        );
         let sidebar = sidebar::Ui::new(mtm, self, ProtocolObject::from_ref(self));
         content.addSubview(&sidebar.panel);
 
@@ -553,6 +607,18 @@ impl Delegate {
             })
             .ok()
             .expect("UI initialized once");
+        self.ui()
+            .scroll
+            .contentView()
+            .setPostsBoundsChangedNotifications(true);
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(sourceScrolled:),
+                Some(NSViewBoundsDidChangeNotification),
+                Some(&*self.ui().scroll.contentView()),
+            );
+        }
         self.ui().preview.load();
         self.apply_theme();
         self.layout();
@@ -669,6 +735,8 @@ impl Delegate {
     }
 
     fn set_mode(&self, mode: Mode) {
+        self.clear_highlight();
+        self.ivars().preview_leads.set(false);
         self.ivars().mode.set(mode);
         *self.ivars().mode_path.borrow_mut() = self.current_file();
         self.ui()
@@ -743,6 +811,121 @@ impl Delegate {
             self.ui()
                 .preview
                 .update(self.text(), self.ivars().dark_mode.get());
+            if !self.ivars().preview_leads.get() {
+                self.sync_preview_to_editor(false);
+            }
+        }
+    }
+
+    fn sync_preview_to_editor(&self, flash: bool) {
+        if self.ivars().mode.get() != Mode::Markdown || self.ui().editor.hasMarkedText() {
+            return;
+        }
+        if self.ivars().syncing_editor.replace(true) {
+            return;
+        }
+        let ui = self.ui();
+        let map = ui.preview.source.borrow();
+        let position = scroll_sync::source_anchor(&ui.editor, &ui.scroll, &map);
+        drop(map);
+        self.ivars().syncing_editor.set(false);
+        if let Some((line, edge)) = position {
+            ui.preview.sync_to(line, edge, flash);
+        }
+    }
+
+    fn receive_preview_event(&self, json: &str) {
+        if self.ivars().mode.get() != Mode::Markdown || self.ui().editor.hasMarkedText() {
+            return;
+        }
+        let event = self.ui().preview.source.borrow().event(json);
+        let Some(event) = event else {
+            return;
+        };
+        self.ivars().preview_leads.set(true);
+        self.ivars().syncing_editor.set(true);
+        let map = self.ui().preview.source.borrow();
+        let range = match event {
+            scroll_sync::PreviewEvent::Scroll { line, edge } => {
+                scroll_sync::scroll_source(&self.ui().editor, &self.ui().scroll, &map, line, edge);
+                None
+            }
+            scroll_sync::PreviewEvent::Click { start, end } => {
+                let range = map.range(start, end);
+                scroll_sync::scroll_source(
+                    &self.ui().editor,
+                    &self.ui().scroll,
+                    &map,
+                    start as f64,
+                    0,
+                );
+                self.ui()
+                    .editor
+                    .setSelectedRange(NSRange::new(range.location, 0));
+                Some(range)
+            }
+        };
+        drop(map);
+        self.ivars()
+            .last_editor_y
+            .set(Some(self.ui().scroll.contentView().bounds().origin.y));
+        self.ivars().syncing_editor.set(false);
+        if let Some(range) = range {
+            self.flash_source(range);
+            self.ui().window.makeFirstResponder(Some(&self.ui().editor));
+        }
+    }
+
+    fn clear_highlight(&self) {
+        if let Some(timer) = self.ivars().highlight_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+        if let Some(range) = self.ivars().highlight_range.take()
+            && let Some(layout) = self
+                .ivars()
+                .ui
+                .get()
+                .and_then(|ui| unsafe { ui.editor.layoutManager() })
+        {
+            let length = self.ui().editor.string().length();
+            let start = range.location.min(length);
+            let range = NSRange::new(start, range.length.min(length - start));
+            if range.length > 0 {
+                layout.removeTemporaryAttribute_forCharacterRange(
+                    unsafe { NSBackgroundColorAttributeName },
+                    range,
+                );
+            }
+        }
+    }
+
+    fn flash_source(&self, range: NSRange) {
+        self.clear_highlight();
+        if range.length == 0
+            || range.location.saturating_add(range.length) > self.ui().editor.string().length()
+        {
+            return;
+        }
+        if let Some(layout) = unsafe { self.ui().editor.layoutManager() } {
+            let ink = NSColor::controlAccentColor().colorWithAlphaComponent(0.22);
+            unsafe {
+                layout.addTemporaryAttribute_value_forCharacterRange(
+                    NSBackgroundColorAttributeName,
+                    &ink,
+                    range,
+                );
+            }
+            self.ivars().highlight_range.set(Some(range));
+            let timer = unsafe {
+                NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                    0.9,
+                    self,
+                    sel!(clearSourceHighlight:),
+                    None,
+                    false,
+                )
+            };
+            *self.ivars().highlight_timer.borrow_mut() = Some(timer);
         }
     }
 
@@ -1051,6 +1234,7 @@ impl Delegate {
     }
 
     fn load_disk(&self) -> bool {
+        self.clear_highlight();
         let ui = self.ui();
         let disk = match ui.document.reload() {
             Ok(disk) => disk,
@@ -1112,6 +1296,7 @@ impl Delegate {
     }
 
     fn refresh(&self) {
+        self.ui().preview.source.borrow_mut().update(&self.text());
         let path = self.current_file();
         if *self.ivars().mode_path.borrow() != path {
             let old = Mode::for_path(self.ivars().mode_path.borrow().as_deref());
@@ -1172,6 +1357,7 @@ impl Delegate {
     }
 
     fn replace_text(&self, text: &str, path: Option<PathBuf>) {
+        self.clear_highlight();
         self.ui().document.clear_save_time();
         self.ui().editor.setString(&NSString::from_str(text));
         if let Some(undo) = self.ui().editor.undoManager() {
